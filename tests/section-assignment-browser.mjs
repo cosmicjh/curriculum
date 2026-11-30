@@ -468,6 +468,129 @@ try{
   assert.deepEqual(Array.from(partnerRow.slice(6,9)),[5,'1A',5]);
   console.log('PASS coupled hours JSON and result workbook record the paired section capacity');
 
+  {
+    const output='test-results/coupled-follow-verification';
+    await mkdir(output,{recursive:true});
+    const followLabel='1학점 과목은 2학점 과목 인원을 따름',summaryLabel='1학점 인원 따르기';
+    const followCard=frame.locator('#creditPairCard');
+    const follow=followCard.getByRole('checkbox',{name:followLabel});
+    const resultCard=frame.locator('#hoursExportCard'),run=frame.locator('#runBtn'),download=frame.locator('#downloadBtn');
+    const populations=[['보건',149,4],['인간과 심리',77,4],['논리와 사고',25,1],['미술과 매체',32,1]];
+    const names=populations.map(([course])=>course);
+    const requests=populations.flatMap(([course,count])=>Array(count).fill(course));
+    const book=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+      ['학번','이름',...names,'공강'],
+      ...requests.map((course,i)=>[10101+Math.floor(i/30)*100+i%30,`가상학생${i+1}`,...names.map(name=>Number(name===course)),1])
+    ]),coupledName);
+    await frame.locator('#fileInput').setInputFiles(xlsx(book,'가상-결합-수강신청.xlsx'));
+    await frame.getByText('가상-결합-수강신청.xlsx',{exact:true}).waitFor();
+    assert.equal(await follow.isChecked(),false);
+
+    const original=JSON.parse(await downloadFrom(saveSettings,output+'/settings-disabled.json'));
+    assert.equal(original.schema,3);
+    assert.equal(original.coupledFollowTwoCredit,false);
+    const legacy=structuredClone(original);
+    delete legacy.coupledFollowTwoCredit;
+    Object.assign(legacy.options,{optMax:'35',optSearchMode:'fast'});
+    Object.assign(legacy.sheets[0],{
+      groups:['1A','1B','1C','1D'],groupCredits:[3,3,3,3],
+      courses:{...Object.fromEntries(populations.map(([course,,sections])=>[course,sections])),공강:10},
+      courseCredits:{...Object.fromEntries(names.map(course=>[course,2])),공강:1}
+    });
+    legacy.creditPairs=names.map(course2=>({sheetName:coupledName,course2,course1:'공강'}));
+    legacy.bigsecEntries=[{sheetName:coupledName,course:'공강',maxParallel:3}];
+    const restored=frame.getByText('✓ 설정을 복원했습니다. 배정을 다시 실행해 주세요.',{exact:true});
+    const upload=settings=>settingsFile.setInputFiles({name:'가상-결합-설정.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(settings))});
+    async function restore(settings){
+      const index=await restored.count();
+      await upload(settings);
+      await restored.nth(index).waitFor();
+    }
+    const readBook=async name=>XLSX.read(await downloadFrom(download,output+'/'+name),{type:'buffer'});
+    const rows=(exported,name)=>XLSX.utils.sheet_to_json(exported.Sheets[name],{header:1}).map(row=>Array.from(row));
+    await restore(legacy);
+    await run.click();
+    await resultCard.waitFor();
+    assert.equal(await frame.locator('#statUnassigned').textContent(),'9 / 0과목');
+    await frame.locator('.progress .warn').filter({hasText:/2\+1 결합.*보건.*적용 정원 35명으로 제한/}).first().waitFor();
+    const off=await readBook('result-disabled.xlsx');
+    const capped=rows(off,'코드별 시간표').filter(row=>row[3]==='보건');
+    assert.equal(capped.length,4);
+    assert(capped.every(row=>row[6]===35&&row[8]===35));
+    assert.equal(rows(off,'설정 요약').find(row=>row[2]===summaryLabel)[3],'꺼짐');
+    assert.equal(rows(off,'결과 검증')[1][3],'미완성·검토용');
+    console.log('PASS 결합 인원 따르기 꺼짐은 기존 정원·경고·미배정을 유지한다');
+
+    await page.locator('#toast').waitFor({state:'hidden'});
+    for(const [width,height] of [[1440,32],[390,44]]){
+      await page.setViewportSize({width,height:844});
+      assert(await follow.evaluate((el,min)=>[el,el.parentElement].every(item=>item.getBoundingClientRect().height>=min),height));
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert(await followCard.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(width===1440)await followCard.screenshot({path:output+'/option-desktop.png'});
+    }
+    await follow.press('Space');
+    assert(await follow.isChecked());
+    assert(await resultCard.isHidden());
+    assert(await download.isHidden());
+    assert(await follow.evaluate(element=>element.matches(':focus-visible')));
+    await followCard.screenshot({path:output+'/option-mobile.png'});
+
+    const enabled=JSON.parse(await downloadFrom(saveSettings,output+'/settings-enabled.json'));
+    assert.equal(enabled.coupledFollowTwoCredit,true);
+    assert.equal(enabled.fingerprint,original.fingerprint);
+    await restore(legacy);
+    assert.equal(await follow.isChecked(),false);
+    await restore(enabled);
+    assert(await follow.isChecked());
+    for(const coupledFollowTwoCredit of ['true',null,1]){
+      const dialogPromise=page.waitForEvent('dialog');
+      const uploadPromise=upload({...enabled,coupledFollowTwoCredit});
+      const dialog=await dialogPromise;
+      assert.match(dialog.message(),/설정 불러오기 실패: 2\+1 결합 인원 설정/);
+      await dialog.accept();
+      await uploadPromise;
+      assert(await follow.isChecked());
+    }
+    console.log('PASS 결합 인원 따르기 키보드·390px·결과 무효화와 설정 복원');
+
+    await run.click();
+    await resultCard.waitFor();
+    assert.equal(await frame.locator('#statUnassigned').textContent(),'0');
+    assert.equal(await frame.locator('.progress .warn').filter({hasText:/2\+1 결합.*으로 제한/}).count(),0);
+    const enabledBook=await readBook('result-enabled.xlsx');
+    assert.equal(rows(enabledBook,'설정 요약').find(row=>row[2]===summaryLabel)[3],'켜짐');
+    assert.equal(rows(enabledBook,'과목별 통계').find(row=>row[1]==='공강')[5],'2학점 인원 따름');
+    const audit=rows(enabledBook,'결과 검증')[1];
+    assert.equal(audit[3],'완전배정');
+    assert.equal(audit[5],1);
+    assert.equal(audit[8],'통과');
+    const [sheet]=JSON.parse(await downloadFrom(hoursJson,output+'/hours-enabled.json')).sheets;
+    assert.deepEqual(sheet.validation,{complete:true,hardConstraintsPassed:true,coupledCohortsPassed:true});
+    const byId=new Map(sheet.courses.flatMap(course=>course.sections.map(section=>[section.sectionId,{...section,courseName:course.courseName}])));
+    const timeTable=rows(enabledBook,'코드별 시간표');
+    const roster=rows(enabledBook,'학생별 분반 명단');
+    const members=section=>roster.filter(row=>row[6]===section.courseName&&row[8]===section.sectionNumber).map(row=>row[1]);
+    assert.equal(sheet.coupledCohorts.length,10);
+    assert.equal(sheet.courses.find(course=>course.courseName==='공강').sections.reduce((sum,section)=>sum+section.studentCount,0),283);
+    for(const link of sheet.coupledCohorts){
+      const [parent,child]=link.sectionIds.map(id=>byId.get(id));
+      assert.equal(child.courseName,'공강');
+      assert.equal(child.studentCount,parent.studentCount);
+      assert.equal(child.capacity,parent.capacity);
+      assert.equal(parent.capacity,parent.courseName==='보건'?38:35);
+      assert(parent.studentCount<=parent.capacity);
+      for(const section of [parent,child]){
+        const row=timeTable.find(row=>row[3]===section.courseName&&row[5]===section.sectionNumber);
+        assert.equal(row[6],section.studentCount);
+        assert.equal(row[8],section.capacity);
+      }
+      assert.deepEqual(members(child),members(parent));
+    }
+    console.log('PASS 결합 인원 따르기 켜짐은 완전배정·동일 학생 명단·엑셀과 JSON 정원을 기록한다');
+  }
+
   const collision=XLSX.utils.book_new(),collisionCourses=['가상 앞블록','가상 뒷블록'];
   XLSX.utils.book_append_sheet(collision,XLSX.utils.aoa_to_sheet([
     ['학번','이름',...collisionCourses],[10101,'가상선택학생',1,1]
