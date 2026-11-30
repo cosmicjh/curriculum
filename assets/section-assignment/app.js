@@ -50,6 +50,7 @@ function buildOutputWorkbook(allSheets, allSheetResults, candidateIndex) {
     const idx = Math.min(candidateIndex, list.length - 1);
     return list[idx].seed;
   }
+  const spreadBySheet=allSheets.map((sheet,si)=>courseSpreadSummary(sheet,getResult(si).sectionLoad,lastRunSettings));
 
   for (let si = 0; si < allSheets.length; si++) {
     const sheet = allSheets[si];
@@ -96,7 +97,7 @@ function buildOutputWorkbook(allSheets, allSheetResults, candidateIndex) {
     const counts=courseGroupCounts(sh,r.secToGroup,sh.groups.length);
     const limits=v.parallelLimits;
     if(!limits || Object.entries(counts).some(([c,ns])=>!Number.isInteger(limits[c])||limits[c]<1||ns.some(n=>n>limits[c])))throw new Error('동시 분반 상한을 통과하지 않은 결과는 출력할 수 없습니다.');
-    audits.push([sh.name,Math.min(candidateIndex+1,allSheetResults[si].topCandidates.length),'통과',v.complete?'완전배정':'미완성·검토용',v.missingTotal,courseSpreadSummary(sh,r.sectionLoad).maxSpread,getSeed(si),'통과',auditCoupledCohorts(sh,r).ok?'통과':'실패']);
+    audits.push([sh.name,Math.min(candidateIndex+1,allSheetResults[si].topCandidates.length),'통과',v.complete?'완전배정':'미완성·검토용',v.missingTotal,spreadBySheet[si].maxSpread,getSeed(si),'통과',auditCoupledCohorts(sh,r).ok?'통과':'실패']);
     for(const stu of sh.students) for(let ci=0;ci<stu.selected.length;ci++) {
       const sid=r.assignments[stu.rowIndex]?.[ci] ?? -1, sec=sid===-1?null:sh.algoState.sections[sid];
       roster.push([sh.name,stu.studentId ?? '',stu.grade,stu.cls,stu.num,stu.name,stu.selected[ci],sec?labelBySheet[si][sid]:'',sec?sec.idx:'',sec?`S${si+1}-SEC${sid+1}`:'',sec?'배정':'미배정',sec?sh.groups[r.secToGroup[sid]]:'']);
@@ -113,7 +114,7 @@ function buildOutputWorkbook(allSheets, allSheetResults, candidateIndex) {
     const sheet = allSheets[si];
     const result = getResult(si);
     const { sections } = sheet.algoState;
-    const capacities=sectionCapacities(sheet,lastRunSettings.maxPerSection,result.validation.cohortLinks);
+    const capacities=sectionCapacities(sheet,lastRunSettings.maxPerSection,result.validation.cohortLinks,lastRunSettings.coupledFollowTwoCredit);
     for (let g = 0; g < sheet.groups.length; g++) {
       const items = [];
       for (let sid = 0; sid < sections.length; sid++) {
@@ -185,13 +186,12 @@ function buildOutputWorkbook(allSheets, allSheetResults, candidateIndex) {
       const total = secs.reduce((a, sid) => a + result.sectionLoad[sid], 0);
       const detail=secs.slice().sort((a,b)=>result.secToGroup[a]-result.secToGroup[b] || sectionsIndex(a)-sectionsIndex(b)).map(sid=>`${labelBySheet[si][sid]}: ${result.sectionLoad[sid]}`).join(', ');
       function sectionsIndex(sid){return sheet.algoState.sections[sid].idx;}
-      const loads = secs.map(sid => result.sectionLoad[sid]);
-      const diff = loads.length ? Math.max(...loads) - Math.min(...loads) : 0;
+      const diff = spreadBySheet[si].courses[c]?.spread ?? '2학점 인원 따름';
       statRows.push([sheet.name, c, secs.length, applicants, total, diff, detail,result.validation.parallelLimits[c],Math.max(0,...parallelCounts[c])]);
     }
   }
   const wsStat = XLSX.utils.aoa_to_sheet(statRows);
-  wsStat['!cols'] = [{wch:15},{wch:24},{wch:8},{wch:10},{wch:10},{wch:14},{wch:60},{wch:18},{wch:20}];
+  wsStat['!cols'] = [{wch:15},{wch:24},{wch:8},{wch:10},{wch:10},{wch:lastRunSettings.coupledFollowTwoCredit?17:14},{wch:60},{wch:18},{wch:20}];
   appendSheet(wsStat, '과목별 통계');
 
   // 설정 요약
@@ -215,7 +215,9 @@ function buildOutputWorkbook(allSheets, allSheetResults, candidateIndex) {
   }
   cfgRows.push(['출력표기','','복수분반','2+1 결합: 동일 코드','A1·A2는 같은 A 시간블록','']);
   cfgRows.push(['버전','','도구','v19','','']);
-  for (const [k,v] of Object.entries(lastRunSettings || {})) cfgRows.push(['실행옵션','',k,String(v),'','']);
+  const {coupledFollowTwoCredit,...searchSettings}=lastRunSettings;
+  for (const [k,v] of Object.entries(searchSettings)) cfgRows.push(['실행옵션','',k,String(v),'','']);
+  cfgRows.push(['실행옵션','','1학점 인원 따르기',coupledFollowTwoCredit?'켜짐':'꺼짐','','']);
   for (const p of avoidPairs) cfgRows.push(['기피',p.sheetName,`원본 ${p.requesterRow+1}행`,(p.targetRows||[]).map(r=>r+1).join(', '),'대상 원본 행','']);
   for (const g of teacherGroups) cfgRows.push(['교사공유',g.sheetName,(g.courses||[]).join(', '),'','','']);
   for (const e of bigsecEntries) cfgRows.push(['대분반',e.sheetName,e.course,'','','']);
@@ -375,6 +377,7 @@ const courseConfigCard = document.getElementById('courseConfigCard');
 const courseConfigTable = document.getElementById('courseConfigTable');
 const creditPairCard = document.getElementById('creditPairCard');
 const creditPairList = document.getElementById('creditPairList');
+const coupledFollowCheckbox = document.getElementById('coupledFollowTwoCredit');
 const addCreditPairBtn = document.getElementById('addCreditPairBtn');
 const creditPairHint = document.getElementById('creditPairHint');
 const applyDefaultMaxBtn = document.getElementById('applyDefaultMaxBtn');
@@ -1114,7 +1117,8 @@ runBtn.addEventListener('click', async () => {
   if(!Number.isInteger(baseSeed)||baseSeed<0||baseSeed>99999)throw new Error('난수 시드는 0–99999의 정수여야 합니다.');
   const nCandidates = Number(document.getElementById('optNCandidates').value);
   if(!Number.isInteger(nCandidates)||nCandidates<1||nCandidates>30)throw new Error('후보 개수는 1–30의 정수여야 합니다.');
-  lastRunSettings={maxPerSection,allowedDiff,searchMode,baseSeed,nCandidates};
+  const coupledFollowTwoCredit=coupledFollowCheckbox.checked;
+  lastRunSettings={maxPerSection,allowedDiff,searchMode,baseSeed,nCandidates,coupledFollowTwoCredit};
 
   for (const sheet of loadedData.sheets) {
     if (!sheet.groups.length || new Set(sheet.groups).size !== sheet.groups.length) {
@@ -1275,7 +1279,7 @@ runBtn.addEventListener('click', async () => {
     }
 
     const sheetResult = await runSheetInWorker(sheet, {
-      maxPerSection, allowedDiff, nGroups: sheet.groups.length,
+      maxPerSection, allowedDiff, coupledFollowTwoCredit, nGroups: sheet.groups.length,
       maxIter, tabuTenure: 15, nNeighbors: searchProfile.nNeighbors,
       quickFinalTrials: searchProfile.quickFinalTrials,
       refineTrials: searchProfile.refineTrials,
@@ -1354,7 +1358,7 @@ runBtn.addEventListener('click', async () => {
     }
 
     for(const candidate of cands) {
-      const checked=validateResult(sheet,candidate.result,{maxPerSection,nGroups:sheet.groups.length,avoidMap,conflicts,coverageGroups,bigsecCourses,parallelLimits,creditPairs:creditPairSet});
+      const checked=validateResult(sheet,candidate.result,{maxPerSection,coupledFollowTwoCredit,nGroups:sheet.groups.length,avoidMap,conflicts,coverageGroups,bigsecCourses,parallelLimits,creditPairs:creditPairSet});
       if(!checked.ok)throw new Error('출력 전 검증 실패: '+checked.errors.slice(0,5).join('; '));
       candidate.result.validation=checked;
     }
@@ -1466,7 +1470,7 @@ function buildHoursExport(sheets, results, candidateIndex) {
         }
         originalByCode.set(key,code);
       }
-      const capacities=sectionCapacities(sheet,lastRunSettings.maxPerSection,cohort.links);
+      const capacities=sectionCapacities(sheet,lastRunSettings.maxPerSection,cohort.links,lastRunSettings.coupledFollowTwoCredit);
       const sheetId='sheet:'+encodeURIComponent(sheet.name);
       const courseId=c=>sheetId+'/course:'+encodeURIComponent(c);
       const sectionId=sid=>courseId(state.sections[sid].course)+'/section:'+state.sections[sid].idx;
@@ -1598,11 +1602,12 @@ function dataFingerprint() {
 function settingsSnapshot() {
   return {schema:3,version:'v19',fingerprint:dataFingerprint(),options:Object.fromEntries(optionIds.map(id=>[id,document.getElementById(id).value])),
     sheets:loadedData.sheets.map(sh=>({name:sh.name,groups:sh.groups,groupCredits:sh.groupCredits,courses:sh.courses,courseCredits:sh.courseCredits,expectedTotalCredits:sh.expectedTotalCredits})),
-    creditPairs,bigsecEntries,avoidPairs,teacherGroups,coverageEnabled,coverageCourses};
+    creditPairs,bigsecEntries,avoidPairs,teacherGroups,coverageEnabled,coverageCourses,coupledFollowTwoCredit:coupledFollowCheckbox.checked};
 }
 function restoreSettings(raw) {
   if(!loadedData || isRunning)throw new Error('먼저 수강신청 파일을 열고 계산이 끝난 상태에서 불러오세요.');
   if(!raw || ![1,2,3].includes(raw.schema) || raw.fingerprint!==dataFingerprint())throw new Error('설정 파일의 수강신청 자료가 현재 파일과 다릅니다.');
+  if(Object.hasOwn(raw,'coupledFollowTwoCredit')&&typeof raw.coupledFollowTwoCredit!=='boolean')throw new Error('2+1 결합 인원 설정은 true 또는 false여야 합니다.');
   const cfg=JSON.parse(JSON.stringify(raw));
   const integer=(v,lo,hi)=>Number.isInteger(Number(v))&&Number(v)>=lo&&Number(v)<=hi;
   for(const [id,lo,hi] of [['optMax',1,100],['optDiff',0,10],['optSeed',0,99999],['optNCandidates',1,30]])if(!integer(cfg.options?.[id],lo,hi))throw new Error('설정 숫자 범위 오류: '+id);
@@ -1644,6 +1649,7 @@ function restoreSettings(raw) {
   }
   loadedData.globalMax=Number(cfg.options.optMax);
   for(const id of optionIds)document.getElementById(id).value=cfg.options[id];
+  coupledFollowCheckbox.checked=cfg.coupledFollowTwoCredit??false;
   creditPairs=cfg.creditPairs;bigsecEntries=cfg.bigsecEntries;avoidPairs=cfg.avoidPairs;teacherGroups=cfg.teacherGroups;coverageEnabled=cfg.coverageEnabled;coverageCourses=cfg.coverageCourses;
   invalidateResults();renderSheetsTable();renderCourseConfig();renderCreditPairs();renderBigsecList();renderAvoidPairs();renderTeacherGroups();renderCoverage();
 }

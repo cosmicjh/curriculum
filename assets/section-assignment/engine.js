@@ -63,16 +63,17 @@ function ensureParallelCapacity(sheet, opts) {
     if(ids.length>eligible*limit)throw new Error(`'${course}': ${ids.length}분반을 사용 가능한 ${eligible}개 시간블록에 동시 분반 상한 ${limit}개로 배치할 수 없습니다. 현재 설정에서는 최대 ${eligible*limit}분반까지 가능합니다. 분반 수·시간블록·동시 분반 상한을 확인해 주세요.`);
   }
 }
-function coupledSectionCapacity(capacities,parentSid,childSid=parentSid) {
+function coupledSectionCapacity(capacities,parentSid,childSid,coupledFollowTwoCredit) {
+  if(coupledFollowTwoCredit || childSid===undefined)return capacities[parentSid];
   return Math.min(capacities[parentSid],capacities[childSid]);
 }
 
-function sectionCapacities(sheet,maxPerSection,cohortLinks=[]) {
+function sectionCapacities(sheet,maxPerSection,cohortLinks=[],coupledFollowTwoCredit=false) {
   const applicants=new Map();
   for(const student of sheet.students)for(const course of student.selected)applicants.set(course,(applicants.get(course)||0)+1);
   const capacities=sheet.algoState.sections.map(({course})=>Math.max(maxPerSection,Math.ceil((applicants.get(course)||0)/sheet.courses[course])));
   for(const {parentSid,childSid} of cohortLinks){
-    const capacity=coupledSectionCapacity(capacities,parentSid,childSid);
+    const capacity=coupledSectionCapacity(capacities,parentSid,childSid,coupledFollowTwoCredit);
     capacities[parentSid]=capacity;
     capacities[childSid]=capacity;
   }
@@ -82,7 +83,6 @@ function sectionCapacities(sheet,maxPerSection,cohortLinks=[]) {
 // Independent audit: recompute actual assignments, never trust cached totals alone.
 function validateResult(sheet, result, opts) {
   const errors=[], sections=sheet.algoState.sections, n=sections.length;
-  const capacities=opts.sectionCapacities??sectionCapacities(sheet,opts.maxPerSection);
   const loads=Array(n).fill(0), members=sections.map(()=>new Set());
   const rows=new Set(sheet.students.map(stu=>String(stu.rowIndex)));
   if (!Array.isArray(result.secToGroup) || result.secToGroup.length!==n) return {ok:false,complete:false,errors:['분반 코드 배열 길이 오류']};
@@ -117,6 +117,10 @@ function validateResult(sheet, result, opts) {
     else if (missing.length) partialRows.set(stu.rowIndex,missing.slice().sort().join('\u0001'));
   }
   for (const row of Object.keys(result.assignments)) if (!rows.has(row)) errors.push(`존재하지 않는 학생: ${row}`);
+  const cohort=auditCoupledCohorts(sheet,result,opts);
+  const capacities=opts.coupledFollowTwoCredit && cohort.links.length
+    ? sectionCapacities(sheet,opts.maxPerSection,cohort.links,true)
+    : opts.sectionCapacities??sectionCapacities(sheet,opts.maxPerSection);
   for (let sid=0;sid<n;sid++) {
     if (loads[sid]>capacities[sid]) errors.push(`분반 ${sid}: 정원 초과`);
     if (loads[sid]!==result.sectionLoad[sid]) errors.push(`분반 ${sid}: 인원 집계 불일치`);
@@ -134,7 +138,6 @@ function validateResult(sheet, result, opts) {
   for(const [c,ns]of Object.entries(counts))for(let g=0;g<ns.length;g++)if(ns[g]>parallelLimits[c]) {
     errors.push(`동시 분반 상한 초과: '${c}' ${sheet.groups?.[g] ?? g} ${ns[g]}분반 > 상한 ${parallelLimits[c]}개`);
   }
-  const cohort=auditCoupledCohorts(sheet,result,opts);
   errors.push(...cohort.errors);
   return {ok:errors.length===0,complete:missingTotal===0,missingTotal,errors:[...new Set(errors)],loads,parallelLimits,parallelPeaks,cohortOk:cohort.ok,cohortLinks:cohort.links};
 }
@@ -674,8 +677,11 @@ function canStudentMoveToSection(sheet, secToGroup, result, stu, courseIdx, targ
   return true;
 }
 
-function courseSpreadSummary(sheet, sectionLoad) {
-  if(sheet.cohortProjection)return courseSpreadSummary(sheet.cohortProjection.sheet,expandCohortLoads(sheet,sectionLoad));
+function courseSpreadSummary(sheet, sectionLoad, opts = {}) {
+  if(sheet.cohortProjection && !sheet.cohortProjection.coupledFollowTwoCredit){
+    return courseSpreadSummary(sheet.cohortProjection.sheet,expandCohortLoads(sheet,sectionLoad));
+  }
+  const followingCourses=coupledFollowingCourses(sheet,opts);
   const out = {};
   let maxSpread = 0;
   let highSpreadCount = 0; // 최대-최소 편차가 3명 이상인 과목 수
@@ -684,6 +690,7 @@ function courseSpreadSummary(sheet, sectionLoad) {
   let varianceScore = 0;   // 과목별 평균에서 벗어난 제곱편차 합
   const { courseToSections } = sheet.algoState;
   for (const c of Object.keys(courseToSections)) {
+    if(followingCourses?.has(c))continue;
     const secs = courseToSections[c];
     const loads = secs.map(sid => Number(sectionLoad[sid] || 0));
     if (loads.length === 0) continue;
@@ -1278,6 +1285,10 @@ function coupledFamilies(sheet, opts = {}) {
   return [...byOne.values()];
 }
 
+function coupledFollowingCourses(sheet,opts) {
+  if(opts.coupledFollowTwoCredit)return new Set(coupledFamilies(sheet,opts).map(f=>f.one));
+}
+
 function ensureCoupledConfiguration(sheet, opts) {
   const families = coupledFamilies(sheet,opts);
   for (const family of families) {
@@ -1340,6 +1351,11 @@ function auditCoupledCohorts(sheet, result, opts = {}) {
     }
     if (used.size!==courseToSections[f.one].length) errors.push(`2+1 결합 '${f.one}': 연결되지 않은 분반이 있습니다.`);
   }
+  for (const {parentSid,course2} of links) {
+    if (!(Number(sheet.groupCredits[result.secToGroup[parentSid]])>=3)) {
+      errors.push(`2+1 결합 '${course2}' ${sections[parentSid].idx}분반: 3학점 이상 시간블록이 필요합니다.`);
+    }
+  }
   return {ok:errors.length===0,errors:[...new Set(errors)],links};
 }
 
@@ -1365,11 +1381,12 @@ function compileCoupledProblem(sheet, opts, logFn) {
     parents.forEach((sid,i) => {innerToReal[sid].push(children[i]);realToInner[children[i]]=sid;});
     pools.push({name:family.one,ids:parents,limit:parallelLimitForCourse(family.one,opts)});
   }
-  inner.cohortProjection={sheet,innerToReal,realToInner};
+  inner.cohortProjection={sheet,innerToReal,realToInner,coupledFollowTwoCredit:opts.coupledFollowTwoCredit};
   const innerOpts={...opts,courseCredits:inner.courseCredits,creditPairs:new Set(),bigsecCourses:new Set([...opts.bigsecCourses || []].filter(c=>!ones.has(c))),cohortPools:pools};
   innerOpts.sectionCapacities=innerToReal.map(ids=>{
-    const capacity=coupledSectionCapacity(opts.sectionCapacities,...ids);
-    if(ids.some(sid=>opts.sectionCapacities[sid]>capacity)){
+    const [parentSid,childSid]=ids;
+    const capacity=coupledSectionCapacity(opts.sectionCapacities,parentSid,childSid,opts.coupledFollowTwoCredit);
+    if(!opts.coupledFollowTwoCredit && ids.some(sid=>opts.sectionCapacities[sid]>capacity)){
       const label=ids.map(sid=>{
         const {course,idx}=sheet.algoState.sections[sid];
         return `'${course}' ${idx}분반`;
@@ -1435,7 +1452,9 @@ async function runSheet(sheet, opts, logFn) {
   ensureParallelCapacity(sheet,opts);
   const capacities=sectionCapacities(sheet,opts.maxPerSection);
   opts={...opts,sectionCapacities:capacities};
+  const followingCourses=coupledFollowingCourses(sheet,opts);
   for(const [course,ids] of Object.entries(sheet.algoState.courseToSections)){
+    if(followingCourses?.has(course))continue;
     const capacity=capacities[ids[0]];
     if(capacity>opts.maxPerSection){
       const applicants=sheet.students.filter(s=>s.selected.includes(course)).length;

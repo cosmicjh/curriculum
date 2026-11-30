@@ -95,3 +95,28 @@ test('input mode can map original names and resolve legacy allocations',async()=
 test('oversized department documents are rejected before database writes',async()=>{
   const data=await sheet();data.part.department.note='x'.repeat(1500001);assert.equal((await h.api('/sheets/d1','PUT',data,admin)).status,413);assert.equal((await sheet()).revision,data.revision);
 });
+test('guarded department deletion rejects a stale sheet and preserves its latest data',async()=>{
+  const current=(await h.api('/workspace?all=true','GET',undefined,admin)).data;
+  const data=await sheet('d2');
+  data.part.teachers[0].name='가상 최신 삭제 대상 교사';
+  assert.equal((await h.api('/sheets/d2','PUT',data,admin)).status,200);
+  const deletion={revision:current.globalRevision,global:{...current.global,departmentIds:current.global.departmentIds.filter(id=>id!=='d2')},
+    newSheets:[],deletedRevisions:{d2:current.revisions.d2},operationId:op()};
+  assert.equal((await h.api('/global','PUT',deletion,input)).status,403);
+  const result=await h.api('/global','PUT',deletion,admin);
+  assert.equal(result.status,409);assert.equal(result.code,'sheet_conflict');
+  const latest=await sheet('d2');
+  assert.equal(latest.globalRevision,current.globalRevision);
+  assert.deepEqual(latest.part,data.part);
+  const valid={...deletion,deletedRevisions:{d2:latest.revision},operationId:op()};
+  const saved=await h.api('/global','PUT',valid,admin);assert.equal(saved.status,200);
+  assert.deepEqual((await h.api('/global','PUT',valid,admin)).data,saved.data);
+  assert.equal((await h.api('/workspace?departmentId=d2','GET',undefined,admin)).status,404);
+});
+test('existing global callers can still remove a draft department without a deletion revision field',async()=>{
+  const current=(await h.api('/workspace?all=true','GET',undefined,admin)).data;
+  const deletion={revision:current.globalRevision,global:{...current.global,departmentIds:current.global.departmentIds.filter(id=>id!=='d3')},
+    newSheets:[],operationId:op()};
+  assert.equal((await h.api('/global','PUT',deletion,admin)).status,200);
+  assert.equal((await h.api('/workspace?departmentId=d3','GET',undefined,admin)).status,404);
+});
