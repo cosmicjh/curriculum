@@ -4,6 +4,8 @@
   const days=['월','화','수','목','금'],roles={student:'학생',teacher:'교사',admin:'관리자'};
   const studentMenu=['studentTimetable','학생 시간표'];
   const teacherLastModuleKey='timetable.teacherLastModule';
+  const adminLastModuleKey='timetable.adminLastModule';
+  const adminModules=new Set([studentMenu[0],'sectionAssignment','students','hours','timetable','allocation','classSwap','studyroom','settings','links','imports','sections']);
   const validSectionTerm=term=>typeof term==='string'&&/^(?:20[2-9][0-9]|2100)-[12]$/.test(term);
   const state={meta:null,teacherBoot:null,timetable:null,studentTimetable:null,roster:null,admin:null,adminTab:'sectionAssignment',sectionTerm:null,teacherTab:'timetable',page:0,filters:{grade:'',classNum:'',status:'',search:''},importPayload:null,importPreview:null,route:'home'};
   // Drafts remain in memory only, scoped to term/form/entity. Never retain passwords.
@@ -20,6 +22,7 @@
   const swapViews=new Map();
   const coursePane=document.createElement('section'),courseFrames=new Map();
   coursePane.id='course-pane';coursePane.hidden=true;app.after(coursePane);
+  let suspendedCourse=null,sessionVersion=0;
   const sectionPane=document.createElement('section');sectionPane.id='section-assignment-pane';sectionPane.hidden=true;app.after(sectionPane);
   let sectionFrame=null,sectionTermRequest=null;
   function sectionTerms(){return {targetTerm:state.sectionTerm,activeTerm:state.admin?.store.term??null};}
@@ -132,7 +135,38 @@
   }
   function courseNotice(message){openDialog(modalHead('시수배당표')+'<p>'+esc(message)+'</p><div class="form-footer"><button data-action="close-modal">확인</button></div>');}
   function hideCourse(){coursePane.hidden=true;document.body.classList.remove('course-workspace');}
+  function discardCourseFrames(keep=null){
+    for(const [role,frame] of courseFrames)if(frame!==keep){frame.remove();courseFrames.delete(role);}
+    if(!keep)suspendedCourse=null;
+  }
+  function suspendCourse(role){
+    if(suspendedCourse)return;
+    const frame=courseFrames.get(role),source=frame?.contentWindow,platformTerm=state.meta?.term;
+    if(!platformTerm||!source?.hasUnsavedCourseChanges?.())return;
+    const term=source.getCourseAllocationTerm?.();
+    if(term){suspendedCourse={role,frame,term,platformTerm};frame.hidden=true;}
+  }
+  function prepareCourseAfterLogin(role,meta){
+    if(!suspendedCourse)return;
+    if(suspendedCourse.role!==role||suspendedCourse.platformTerm!==meta.term){discardCourseFrames();return;}
+    if(role==='admin')state.adminTab='hours';
+    else state.teacherTab=meta.settings.courseAllocationTeachers?'hours':'timetable';
+  }
   function showCourse(role){
+    if(suspendedCourse){
+      const draft=suspendedCourse,version=sessionVersion;
+      run(async()=>{
+        const {global,activeTerm}=await requestWithSession('courseWorkspace',{role,path:'/workspace',method:'GET',data:{}},role);
+        if(suspendedCourse!==draft||version!==sessionVersion||state.route!==role)return;
+        const term=global.school.year+'-'+global.school.semester;
+        const restored=draft.role===role&&draft.platformTerm===activeTerm&&draft.term===term;
+        if(restored)suspendedCourse=null;
+        else discardCourseFrames();
+        showCourse(role);
+        if(restored)toast('이전 세션의 미저장 입력을 복원했습니다');
+      });
+      return;
+    }
     let frame=courseFrames.get(role);
     if(!frame){
       frame=document.createElement('iframe');
@@ -145,13 +179,13 @@
   }
   window.courseAllocationRequest=async(source,path,method,data)=>{
     const role=[...courseFrames].find(([,frame])=>frame.contentWindow===source)?.[0];
-    if(!role||!token(role))throw Error('교육과정 편성·운영 지원 도구에 다시 로그인하세요.');
+    if(!role||suspendedCourse?.role===role||!token(role))throw Error('교육과정 편성·운영 지원 도구에 다시 로그인하세요.');
     try{
-      const result=await TTApi.request('courseWorkspace',{role,path,method,data});
+      const result=await requestWithSession('courseWorkspace',{role,path,method,data},role);
       if(path==='/timetable-transfer'&&state.admin?.loaded)state.admin.loaded.settings=false;
       return result;
     }catch(error){
-      if(state.route===role&&error.code==='AUTH_REQUIRED')await run(()=>{throw error;},null,false);
+      if(courseFrames.get(role)?.contentWindow===source)handleAuthRequired(error);
       if(state.route==='teacher'&&role==='teacher'&&state.teacherTab==='hours'&&error.code==='COURSE_CLOSED'){
         state.teacherTab='timetable';renderTeacher();courseNotice(error.message);
       }
@@ -166,7 +200,7 @@
   async function showStudyroom(root,role){
     let view=studyroomViews.get(role);
     if(!view){const version=window.TIMETABLE_CONFIG?.assetVersion||'1',module=await import('./studyroom.js?v='+version),host=document.createElement('div');
-      view=module.mountStudyroom(host,{admin:role==='admin',request:async(action,args)=>{try{return await call(action,args,role);}catch(error){if(error.code==='TERM_CHANGED')run(()=>{throw error;});if(error.code==='AUTH_REQUIRED'){view.dispose();studyroomViews.delete(role);state.teacherBoot=null;state.admin=null;renderLogin(role);}throw error;}}});studyroomViews.set(role,view);
+      view=module.mountStudyroom(host,{admin:role==='admin',request:async(action,args)=>{try{return await call(action,args,role);}catch(error){if(error.code==='TERM_CHANGED')run(()=>{throw error;});if(handleAuthRequired(error)){view.dispose();studyroomViews.delete(role);}throw error;}}});studyroomViews.set(role,view);
     }
     root.replaceChildren(view.root);await view.refresh();
   }
@@ -227,8 +261,8 @@
     for(const key of Object.keys(sessionStorage))if(key.startsWith(swapCachePrefix))sessionStorage.removeItem(key);
   }
   async function requestSwap(role,action,payload={}){
-    try{const result=await TTApi.request('classSwap',{swapAction:action,swapPayload:payload,swapScope:role});if(role==='admin'&&action==='cancelPlan'&&state.admin)state.admin.reloadAfterSwap=true;if(result.teacherBootstrap){state.teacherBoot=result.teacherBootstrap;state.timetable=null;state.roster=null;useMeta(state.teacherBoot.meta);renderTeacher();}return result;}
-    catch(error){if(error.code==='AUTH_REQUIRED'){rememberForms();sessionStorage.removeItem('timetable.'+role);if(role==='admin'){swapViews.get(role)?.view.destroy();swapViews.delete(role);state.admin=null;}else{state.teacherBoot=null;state.timetable=null;}if(state.route===role)renderLogin(role);}throw error;}
+    try{const result=await requestWithSession('classSwap',{swapAction:action,swapPayload:payload,swapScope:role},role);if(role==='admin'&&action==='cancelPlan'&&state.admin)state.admin.reloadAfterSwap=true;if(result.teacherBootstrap){state.teacherBoot=result.teacherBootstrap;state.timetable=null;state.roster=null;useMeta(state.teacherBoot.meta);renderTeacher();}return result;}
+    catch(error){if(handleAuthRequired(error)&&role==='admin'){swapViews.get(role)?.view.destroy();swapViews.delete(role);}throw error;}
   }
   async function printClassSwap(html,css,page){
     clearAllocationPrint();
@@ -256,20 +290,43 @@
   });
   function route(){const h=location.hash.match(/^#\/(home|student|teacher|admin)/);return h?h[1]:(document.body.dataset.page||'home');}
   function href(page){return '#/'+page;}
-  function session(role){try{const s=JSON.parse(sessionStorage.getItem('timetable.'+role)||'null')||(role==='teacher'?TTApi.rememberedTeacher():null);if(s&&s.expiresAt>Date.now()&&TTApi.hasSession(role))return s;}catch(e){}sessionStorage.removeItem('timetable.'+role);return null;}
+  function session(role){const active=TTApi.tabSession(role);if(active)return active;try{const s=JSON.parse(sessionStorage.getItem('timetable.'+role)||'null')||(!TTApi.isCrossOrigin&&role==='teacher'?TTApi.rememberedTeacher():null);if(s&&s.expiresAt>Date.now()&&TTApi.hasSession(role))return s;sessionStorage.removeItem('timetable.'+role);}catch{}return null;}
   function clearSessions(){
+    sessionVersion++;
     sectionTermRequest=null;state.sectionTerm=null;
     for(const role of Object.keys(roles))sessionStorage.removeItem('timetable.'+role);
+    if(TTApi.isCrossOrigin)sessionStorage.removeItem(adminLastModuleKey);
   }
   function token(role){return (session(role)||role==='teacher'&&session('admin')||{}).token||'';}
-  async function call(action,args={},role){const writes=new Set(['saveAllocation','commitImport','saveStudent','deleteStudent','saveSection','saveOverride','saveBlock','saveBlocks','saveSettings','switchTerm','createTerm','stageToolTransfer','backup','restore','changePassword']);const viewTerm=role==='admin'?state.admin?.store.term:role==='teacher'?state.teacherBoot?.meta.term:undefined;return TTApi.request(action,{...(!['adminBootstrap','teacherBootstrap','login','logout'].includes(action)&&viewTerm?{viewTerm}:{}),...(writes.has(action)?{expectedTerm:state.admin?.store.term,expectedRevision:state.admin?.meta.revision}:{}),...args});}
+  async function requestWithSession(action,args,role=state.route){
+    const version=sessionVersion;
+    try{return await TTApi.request(action,args);}
+    catch(error){
+      if(error.code==='AUTH_REQUIRED')error.requestSession={role,version};
+      throw error;
+    }
+  }
+  async function call(action,args={},role){const writes=new Set(['saveAllocation','commitImport','saveStudent','deleteStudent','saveSection','saveOverride','saveBlock','saveBlocks','saveSettings','switchTerm','createTerm','stageToolTransfer','backup','restore','changePassword']);const viewTerm=role==='admin'?state.admin?.store.term:role==='teacher'?state.teacherBoot?.meta.term:undefined;return requestWithSession(action,{...(!['adminBootstrap','teacherBootstrap','login','logout'].includes(action)&&viewTerm?{viewTerm}:{}),...(writes.has(action)?{expectedTerm:state.admin?.store.term,expectedRevision:state.admin?.meta.revision}:{}),...args},role);}
+  function handleAuthRequired(error){
+    const request=error.requestSession;
+    if(error.code!=='AUTH_REQUIRED'||error.staleSession||request?.version!==sessionVersion||request.role!==state.route)return false;
+    suspendCourse(request.role);
+    rememberForms();if(modal.open)modal.close();modal.innerHTML='';
+    state.timetable=null;state.roster=null;clearSessions();
+    sectionPane.replaceChildren();sectionFrame=null;
+    discardCourseFrames(suspendedCourse?.role===request.role?suspendedCourse.frame:null);
+    state.teacherBoot=null;state.admin=null;
+    renderLogin(roles[request.role]?request.role:'');
+    toast(error.message||'처리하지 못했습니다.');
+    return true;
+  }
   function toast(message){$('#toast').textContent=message;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').textContent='',5500);}
   function date(value){return value?new Date(value).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';}
   function options(values,selected,empty){return (empty!==undefined?'<option value="">'+esc(empty)+'</option>':'')+values.map(v=>{const a=typeof v==='object'?v:{value:v,label:v};return '<option value="'+esc(a.value)+'"'+(String(a.value)===String(selected)?' selected':'')+'>'+esc(a.label)+'</option>';}).join('');}
   function field(label,id,control,wide=false){return '<div class="field'+(wide?' wide':'')+'"><label for="'+id+'">'+esc(label)+'</label>'+control+'</div>';}
   function input(id,value='',extra=''){return '<input id="'+id+'" value="'+esc(value)+'" '+extra+'>';}
   function select(id,values,selected,empty){return '<select id="'+id+'">'+options(values,selected,empty)+'</select>';}
-  async function run(fn,button,block=true){if(block&&++busyCount===1)setLoading(true);try{return await fn();}catch(e){if(e.code==='TERM_CHANGED'){rememberForms();if(modal.open)modal.close();modal.innerHTML='';state.teacherBoot=null;state.admin=null;state.timetable=null;state.roster=null;await renderRoute();}if(e.code==='AUTH_REQUIRED'){rememberForms();if(modal.open)modal.close();modal.innerHTML='';state.timetable=null;state.roster=null;clearSessions();sectionPane.replaceChildren();sectionFrame=null;coursePane.replaceChildren();courseFrames.clear();state.teacherBoot=null;state.admin=null;renderLogin(roles[state.route]?state.route:'');}toast(e.message||'처리하지 못했습니다.');}finally{if(block){busyCount--;if(!busyCount){setLoading(false);if(state.route!==route())run(renderRoute);}}}}
+  async function run(fn,button,block=true){if(block&&++busyCount===1)setLoading(true);try{return await fn();}catch(e){if(e.staleSession)return;if(e.code==='AUTH_REQUIRED'){handleAuthRequired(e);return;}if(e.code==='TERM_CHANGED'){rememberForms();if(modal.open)modal.close();modal.innerHTML='';state.teacherBoot=null;state.admin=null;state.timetable=null;state.roster=null;await renderRoute();}toast(e.message||'처리하지 못했습니다.');}finally{if(block){busyCount--;if(!busyCount){setLoading(false);if(state.route!==route())run(renderRoute);}}}}
   function header(){
     const settings=state.meta&&state.meta.settings||{}, school=settings.schoolName||(window.TIMETABLE_CONFIG||{}).schoolName||'개인 시간표';
     document.title=TTNavigation.title;
@@ -417,9 +474,10 @@
       }
       state.admin=data;
     }
+    if(state.adminTab==='studyroom'&&!state.admin.meta.features?.studyroom)state.adminTab='sectionAssignment';
     useMeta(state.admin.meta);await ensureAdminTab(state.adminTab);renderAdmin();
   }
-  function renderAdmin(){if(!token('admin')){renderLogin('admin');return;}const tabs=[studentMenu,['sectionAssignment','분반배정'],['students','학생'],['hours','시수배당표'],['timetable','시간표'],['allocation','이동수업 배치표'],['classSwap','결보강'],...(state.admin.meta.features?.studyroom?[['studyroom','스터디룸']]:[]),['settings','설정']];TTNavigation.render(tabs,'admin',['links','imports','sections'].includes(state.adminTab)?'settings':state.adminTab);showScreen(head('',[studentMenu[0],'sectionAssignment','allocation','hours'].includes(state.adminTab)?'':'<button data-action="refresh-admin">새로고침</button>')+'<div class="admin-layout"><div id="admin-content" class="admin-content"></div></div>',true);renderAdminContent();}
+  function renderAdmin(){if(!token('admin')){renderLogin('admin');return;}if(TTApi.isCrossOrigin)try{sessionStorage.setItem(adminLastModuleKey,state.adminTab);}catch{}const tabs=[studentMenu,['sectionAssignment','분반배정'],['students','학생'],['hours','시수배당표'],['timetable','시간표'],['allocation','이동수업 배치표'],['classSwap','결보강'],...(state.admin.meta.features?.studyroom?[['studyroom','스터디룸']]:[]),['settings','설정']];TTNavigation.render(tabs,'admin',['links','imports','sections'].includes(state.adminTab)?'settings':state.adminTab);showScreen(head('',[studentMenu[0],'sectionAssignment','allocation','hours'].includes(state.adminTab)?'':'<button data-action="refresh-admin">새로고침</button>')+'<div class="admin-layout"><div id="admin-content" class="admin-content"></div></div>',true);renderAdminContent();}
   function renderAdminContent(){const root=$('#admin-content');if(!root||!state.admin)return;if(state.adminTab===studentMenu[0]){root.innerHTML=studentContent();return;}if(state.adminTab==='sectionAssignment')showSectionAssignment();if(state.adminTab==='hours')showCourse('admin');if(state.adminTab==='timetable')renderSolver(root);if(state.adminTab==='allocation')run(()=>showAllocation(root,'admin'));if(state.adminTab==='classSwap')run(()=>showSwap('admin',root));if(state.adminTab==='studyroom')run(()=>showStudyroom(root,'admin'));if(state.adminTab==='students')renderStudents(root);if(state.adminTab==='sections')renderSections(root);if(state.adminTab==='imports')renderImports(root);if(state.adminTab==='links')renderLinks(root);if(state.adminTab==='settings')renderSettings(root);
     if(['settings','links','imports','sections'].includes(state.adminTab)){
       const nav=document.createElement('nav');nav.className='tabs settings-nav';nav.setAttribute('aria-label','설정 메뉴');
@@ -532,7 +590,14 @@
       if(!state.teacherBoot&&remembered)try{state.teacherTab=localStorage.getItem(teacherLastModuleKey)||'timetable';}catch{}
       return loadTeacher();
     }
-    if(state.route==='admin')return token('admin')?loadAdmin():renderLogin('admin');
+    if(state.route==='admin'){
+      if(!token('admin'))return renderLogin('admin');
+      if(!state.admin&&TTApi.tabSession('admin'))try{
+        const last=sessionStorage.getItem(adminLastModuleKey);
+        if(adminModules.has(last))state.adminTab=last;
+      }catch{}
+      return loadAdmin();
+    }
   }
   function download(blob,name){const link=document.createElement('a'),url=URL.createObjectURL(blob);link.href=url;link.download=name;link.hidden=true;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
   function clearAllocationPrint(){
@@ -617,8 +682,9 @@
         try{result=await call('login',{role,...(role==='student'?{studentNumber:$('#login-student-number').value.trim()}:{password:$('#password').value,rememberTeacher:role==='teacher'&&$('#remember-teacher').checked}),initialize:true,workspaceOnly:role==='admin'&&state.adminTab==='sectionAssignment'});}
         catch(err){error.textContent=err.message;error.hidden=false;return;}
         clearSessions();
-        sessionStorage.setItem('timetable.'+role,JSON.stringify({token:result.token,role:result.role,expiresAt:result.expiresAt}));
+        if(!TTApi.isCrossOrigin||role==='student')sessionStorage.setItem('timetable.'+role,JSON.stringify({token:result.token,role:result.role,expiresAt:result.expiresAt}));
         state.route=role;location.hash=href(role);
+        prepareCourseAfterLogin(role,result.initial.meta);
         useMeta(result.initial.meta);
         if(role==='admin'){state.admin=result.initial;await ensureAdminTab(state.adminTab);renderAdmin();}
         else if(role==='teacher'){state.teacherBoot=result.initial;if(state.teacherTab==='roster')await ensureClassCatalog();renderTeacher();}
@@ -660,7 +726,7 @@
         await call('logout',{},state.route);
         allocationViews.forEach(v=>v.destroy());allocationViews.clear();
         studyroomViews.forEach(v=>v.dispose());studyroomViews.clear();
-        coursePane.replaceChildren();courseFrames.clear();sectionPane.replaceChildren();sectionFrame=null;
+        discardCourseFrames();sectionPane.replaceChildren();sectionFrame=null;
         discardSwap();forgetDraft();clearSessions();
         if(modal.open)modal.close();modal.innerHTML='';
         Object.assign(state,{timetable:null,studentTimetable:null,roster:null,editingStudent:null,editingSection:null,teacherBoot:null,admin:null,adminTab:'sectionAssignment',teacherTab:'timetable',importPayload:null,importRef:null,importPreview:null});

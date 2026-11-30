@@ -20,9 +20,13 @@
 
 ## 인증과 브라우저 동작
 
-GitHub Pages는 정적 호스팅이므로 API는 Cloudflare를 유지합니다. 서로 다른 도메인의 쿠키에 의존하면 모바일 등의 타 사이트 쿠키 정책에 영향을 받으므로, GitHub 화면은 HTTPS API 로그인으로 받은 세션을 탭의 JavaScript 메모리에만 보관합니다. 새로고침·탭 종료 후에는 재로그인합니다. 비밀번호나 실제 토큰을 localStorage·sessionStorage·쿠키·URL에 저장하지 않습니다. sessionStorage에는 화면 표시용 표식과 역할·만료 시각만 있습니다. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages), [브라우저 타 사이트 쿠키](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Third-party_cookies)
+GitHub Pages는 정적 화면을 제공하고 HTTPS API는 Cloudflare에서 실행됩니다. GitHub 화면은 타 사이트 쿠키 대신 관리자·교사 토큰과 역할·만료 시각을 탭 메모리와 sessionStorage에 둡니다. 같은 탭을 새로고침하면 로그인과 마지막 관리자 메뉴를 복원합니다. 새로 연 독립 탭에서는 로그인해야 하며, 교사가 ‘로그인 유지’를 선택하면 기존처럼 localStorage로 새 탭에서도 세션을 복원합니다. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages), [브라우저 타 사이트 쿠키](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Third-party_cookies)
 
-기존 Workers 직접 접속은 HttpOnly·Secure·SameSite=Strict 쿠키를 그대로 사용합니다. GitHub 메모리 세션은 기존 쿠키 세션과 저장 키를 구분하고 서버에 출처와 토큰 해시만 저장합니다. 요청마다 역할·만료·비밀번호 인증 버전을 D1에서 확인합니다. 저장 트랜잭션의 세션 가드도 동일하게 적용합니다. 로그아웃·로그인 실패는 사용 중인 세션을 폐기하고 비밀번호 변경은 대상 역할의 모든 세션을 폐기합니다.
+같은 탭의 `cosmicjh.github.io` 스크립트는 sessionStorage를 공유합니다. 따라서 같은 출처에 있는 다른 저장소 페이지에서도 유효한 토큰을 읽을 수 있습니다. 탭 세션의 기본 수명은 관리자 2시간, 교사 6시간입니다. 로그아웃·만료·현재 세션의 `AUTH_REQUIRED` 및 해당 역할의 비밀번호 변경으로 토큰을 지웁니다.
+
+브라우저의 탭 복제나 opener가 있는 같은 출처 새 창은 열 때 sessionStorage를 복사하므로 로그인이 이어질 수 있습니다. 앱이 여는 새 창 링크는 `noopener`를 사용합니다.
+
+Workers 직접 접속은 HttpOnly·Secure·SameSite=Strict 쿠키를 사용합니다. 서버는 요청의 출처를 확인하고 DB에는 토큰 해시를 저장합니다. 요청마다 역할·만료·비밀번호 인증 버전을 D1에서 확인합니다. 저장 트랜잭션의 세션 가드도 적용합니다. 로그아웃·로그인 실패는 사용 중인 세션을 폐기하고 비밀번호 변경은 대상 역할의 모든 세션을 폐기합니다.
 
 API는 Worker 자체 출처와 `FRONTEND_ORIGIN=https://cosmicjh.github.io`만 허용합니다. GitHub 요청에는 정확한 CORS 출처와 필요한 사전 요청 헤더만 응답하며 와일드카드나 쿠키 전송을 허용하지 않습니다. 보호 응답과 로그인 응답은 no-store입니다. [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS)
 
@@ -30,7 +34,7 @@ API는 Worker 자체 출처와 `FRONTEND_ORIGIN=https://cosmicjh.github.io`만 �
 
 1. API 변경은 기존 계정으로 `pnpm run deploy`를 먼저 실행합니다. D1 재생성·마이그레이션·비밀번호 초기화가 필요하지 않습니다.
 2. main에 푸시하면 Pages workflow가 실제 화면을 게시합니다. 현재 저장소의 Pages 게시 방식은 GitHub Actions입니다.
-3. GitHub 주소가 유지되는지와 교사·관리자 로그인·로그아웃, 새로고침 후 재로그인을 확인합니다.
+3. GitHub 주소, 교사·관리자 로그인과 로그아웃, 같은 탭 새로고침 후 로그인과 관리자 메뉴 복원을 확인합니다.
 
 `pnpm test`는 출처 제한·세션 해시·역할·학생 저장·비밀번호 변경과 기존 계산을 검증합니다. `pnpm test:pages-browser`는 외부 운영 주소를 사용하지 않는 `.test` 가상 호스트와 로컬 Miniflare D1에서 쿠키 없이 화면·저장·새로고침·로그아웃을 검증합니다. 운영 DB에 fixture를 복원하거나 가상 학생을 등록하지 않습니다. 기존 브라우저·Wrangler 검증도 유지합니다. 성능 벤치마크는 실행하지 않습니다.
 

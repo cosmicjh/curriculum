@@ -26,7 +26,7 @@
 
 이 저장소는 개인시간표·결보강·스터디룸·분반배정·시수배당과 솔버의 원본을 함께 관리합니다. 교사는 시수배당을 입력·제출하고, 관리자는 구조를 편집하고 확정·재개합니다. 시수배당도 공통 DB의 `ca_` 테이블을 사용합니다. [승인 설계](docs/design/platform-consolidation.md) · [시수배당 이관과 원복](docs/COURSE_ALLOCATION_MIGRATION.md)
 
-GitHub 화면의 로그인은 탭 메모리에서만 유지하므로 새로고침하면 재로그인합니다. 토큰을 localStorage·sessionStorage·쿠키에 저장하지 않습니다. 기존 Workers 직접 접속의 HttpOnly 쿠키 인증도 유지합니다. [주소 전환과 인증 안내](docs/GITHUB_PAGES_2026-11-02.md)
+GitHub Pages에서는 관리자·교사 세션을 탭 메모리와 sessionStorage에 두므로 같은 탭에서 새로고침해도 로그인이 유지됩니다. 관리자는 마지막 메뉴로 돌아옵니다. 독립적으로 연 새 탭에서는 다시 로그인하며, 교사가 ‘로그인 유지’를 선택하면 기존처럼 localStorage로 새 탭에서도 로그인할 수 있습니다. 브라우저의 탭 복제나 opener가 있는 같은 출처 새 창에는 sessionStorage가 복사되어 로그인이 이어질 수 있습니다. 같은 탭에서 `cosmicjh.github.io`의 다른 저장소 페이지에 있는 스크립트도 유효한 탭 토큰을 읽을 수 있습니다. Workers 직접 접속은 HttpOnly 쿠키를 사용합니다. [주소와 인증 안내](docs/GITHUB_PAGES_2026-11-02.md)
 
 ## 로컬 실행
 

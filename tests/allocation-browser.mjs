@@ -103,8 +103,37 @@ try{
   await page.locator('[data-alloc=refresh]').click();await page.getByText('저장됨',{exact:true}).waitFor();await page.locator('[data-alloc=rooms]').click();await page.locator('#room-teacher-3-20').fill('새 담임');await page.locator('.allocation-dialog button[type=submit]').click();await page.locator('[data-alloc=save]').click();await page.getByText('저장됨',{exact:true}).waitFor();
   await clickMenu(page,page.locator('[data-tab=students]'));await idle();assert.match(await page.locator('#student-table').textContent(),/다른 관리자 수정 보존/);await clickMenu(page,page.locator('[data-tab=allocation]'));await idle();
  });
+ await step('same-origin logout handles the unsaved school draft before teacher login',async()=>{
+  const school=page.frameLocator('#course-pane iframe').locator('#school-form input[name=name]');
+  const confirmLogout=async accept=>{
+   const prompt=page.waitForEvent('dialog');
+   const clicked=page.locator('[data-action=logout]').click();
+   const dialog=await prompt,type=dialog.type(),message=dialog.message();
+   if(accept)await dialog.accept();else await dialog.dismiss();
+   await clicked;await idle();
+   assert.equal(type,'confirm');
+   assert.match(message,/작업 중인 내용을 버리고 로그아웃/);
+  };
+  const requestCount=actions.length;
+  await confirmLogout(false);
+  assert(!actions.slice(requestCount).includes('logout'));
+  assert.equal(await school.inputValue(),'가상 작성 중');
+  assert((await context.cookies(base)).some(cookie=>cookie.name==='__Host-tt_admin'));
+  assert(await page.locator('.admin-nav').isVisible());
+
+  const revoked=page.waitForResponse(response=>response.url()===base+'/api/logout');
+  await confirmLogout(true);
+  assert.equal((await revoked).status(),200);
+  await page.locator('form[data-form=login]').waitFor();
+  assert.equal(await page.locator('#course-pane iframe').count(),0);
+  assert(await page.evaluate(()=>sessionStorage.getItem('timetable.admin')===null));
+  assert(!(await context.cookies(base)).some(cookie=>cookie.name==='__Host-tt_admin'));
+  await login('teacher');
+  assert((await context.cookies(base)).some(cookie=>cookie.name==='__Host-tt_teacher'));
+  assert(await page.evaluate(()=>sessionStorage.getItem('timetable.admin')===null&&JSON.parse(sessionStorage.getItem('timetable.teacher'))?.role==='teacher'));
+ });
  await step('teacher highlights lessons without changing the grid or exposing editing controls and sees the shared room',async()=>{
-  await page.locator('[data-action=logout]').click();await idle();await login('teacher');await clickMenu(page,page.locator('.tabs [data-tab=hours]'));await page.locator('#modal').getByText('관리자 설정에서 시수배당표 사용을 허용한 뒤 열 수 있습니다.').waitFor();await page.locator('#modal [data-action=close-modal]').last().click();assert(await page.locator('#course-pane').isHidden());assert.equal(await page.locator('[data-alloc=save],[data-alloc=cell],[data-alloc=rooms]').count(),0);assert.equal(await page.locator('#allocation-room').count(),0);const cells=page.locator('.allocation-table tr[data-allocation-block] td'),count=await cells.count();await page.locator('#allocation-query').fill('협력교사');assert.equal(await cells.count(),count);assert.equal(await cells.and(page.locator('.allocation-match')).count(),1);assert.equal(await page.locator('.allocation-table thead .allocation-match').textContent(),'새 실험실');assert.equal(await page.locator('.allocation-table tbody th.allocation-match').count(),1);assert.equal(await page.locator('.allocation-table tbody th.allocation-match').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(230, 230, 230)');await page.screenshot({path:'test-results/allocation-search.png',fullPage:true});await page.locator('#allocation-query').fill('없는과목');assert.equal(await page.locator('.allocation-match').count(),0);assert.equal(await cells.count(),count);await page.locator('#allocation-query').fill('');
+  await clickMenu(page,page.locator('.tabs [data-tab=hours]'));await page.locator('#modal').getByText('관리자 설정에서 시수배당표 사용을 허용한 뒤 열 수 있습니다.').waitFor();await page.locator('#modal [data-action=close-modal]').last().click();assert(await page.locator('#course-pane').isHidden());assert.equal(await page.locator('[data-alloc=save],[data-alloc=cell],[data-alloc=rooms]').count(),0);assert.equal(await page.locator('#allocation-room').count(),0);const cells=page.locator('.allocation-table tr[data-allocation-block] td'),count=await cells.count();await page.locator('#allocation-query').fill('협력교사');assert.equal(await cells.count(),count);assert.equal(await cells.and(page.locator('.allocation-match')).count(),1);assert.equal(await page.locator('.allocation-table thead .allocation-match').textContent(),'새 실험실');assert.equal(await page.locator('.allocation-table tbody th.allocation-match').count(),1);assert.equal(await page.locator('.allocation-table tbody th.allocation-match').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(230, 230, 230)');await page.screenshot({path:'test-results/allocation-search.png',fullPage:true});await page.locator('#allocation-query').fill('없는과목');assert.equal(await page.locator('.allocation-match').count(),0);assert.equal(await cells.count(),count);await page.locator('#allocation-query').fill('');
   await page.screenshot({path:'test-results/allocation-desktop.png',fullPage:true});await clickMenu(page,page.locator('[data-tab=timetable]'));await page.locator('#teacher-name').fill('가상교사');await page.locator('form[data-form=teacher] button').click();await idle();assert.match(await page.locator('.tt').textContent(),/새 실험실/);
  });
  await step('teacher opens the elective roster from its count-bearing cell',async()=>{

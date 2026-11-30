@@ -5,10 +5,13 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
 import {harness} from './harness.mjs';
 import {backup} from './fixture.mjs';
+import {demoSeed} from '../modules/allocation/tests/fixtures/demo.js';
 import '../scripts/build-pages.mjs';
 // Reserved test hosts only. Every browser request is fulfilled locally or aborted.
 const pages='https://timetable-pages.test',api='https://timetable-api.test',h=await harness({frontendOrigin:pages,course:true});
 const cookieAdmin=await h.login();assert((await h.mutation('restore',{backup:backup()},cookieAdmin.cookie)).ok);
+const tabKey='timetable.tabSession';
+const virtualPeers=new WeakMap();
 let browser,bootstrapGate,beforeCourseTerm;const errors=[],requests=[],steps=[];await mkdir('test-results',{recursive:true});
 async function step(name,fn){await fn();steps.push(name);console.log('PASS '+name);}
 try{
@@ -33,7 +36,8 @@ try{
      await before(req);
     }
    }
-   const response=await h.mf.dispatchFetch(req.url(),{method:req.method(),headers:req.headers(),...(['GET','OPTIONS'].includes(req.method())?{}:{body:req.postData()||'{}'})});
+   const peer=virtualPeers.get(req.frame().page());
+   const response=await h.mf.dispatchFetch(req.url(),{method:req.method(),headers:{...req.headers(),...(peer?{'CF-Connecting-IP':peer}:{})},...(['GET','OPTIONS'].includes(req.method())?{}:{body:req.postData()||'{}'})});
    return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
   }
   return route.abort();
@@ -56,7 +60,7 @@ try{
   assert(await page.locator('#workspace').evaluate(el=>el.clientWidth)>expanded);
   assert(await selected.locator('svg').isVisible());assert.equal(await selected.getAttribute('title'),'학생');
   assert(await selected.locator('.nav-label').isHidden());assert(await panel.locator('.sidebar-credit').isHidden());
-  await page.reload();await idle();assert(await panel.isHidden());await login();
+  await page.reload();await page.locator('#student-table').waitFor();await idle();
   assert.equal(await toggle.getAttribute('aria-label'),'메뉴 펼치기');await toggle.click();
   await page.setViewportSize({width:390,height:844});await opener.waitFor();
   await page.waitForFunction(()=>document.getElementById('sidebar').getAttribute('aria-hidden')==='true');
@@ -84,14 +88,13 @@ try{
   await page.locator('.tt').waitFor();await idle();assert(await page.evaluate(()=>TTApi.hasSession('admin')));
   assert.equal(await page.getByRole('heading',{name:'학생 시간표',exact:true}).count(),0);
   await opener.click();await page.reload();await idle();
-  assert(await panel.isHidden());assert(await opener.isHidden());assert.equal(await page.evaluate(()=>document.body.style.position),'');
-  await page.locator('#password').fill('1234');await page.locator('form[data-form=login] button').click();
   await panel.and(page.locator('[aria-modal=true]')).waitFor();await idle();
   await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>document.body.style.position),'');
   await page.setViewportSize({width:820,height:760});await opener.click();
   await page.setViewportSize({width:1920,height:1080});
   await page.waitForFunction(()=>!document.getElementById('workspace').inert&&document.body.style.position==='');
   await page.setViewportSize({width:390,height:844});
+  await page.locator('[data-action=logout]').click();await idle();
  });
  await step('a slow public bootstrap never blocks typing or login; prepared credentials are used once',async()=>{
   let release;bootstrapGate=new Promise(resolve=>release=resolve);
@@ -112,6 +115,17 @@ try{
   assert.equal(await page.getByRole('heading',{name:'학생 시간표',exact:true}).count(),0);
   await clickMenu(page,page.locator('[data-action=teacher-tab][data-tab=timetable]'));
   assert(await page.locator('form[data-form=teacher]').isVisible());
+ });
+ await step('Pages 교사는 로그인 유지 미선택으로 같은 탭 새로고침에서만 복원된다',async()=>{
+  assert(await page.evaluate(key=>{const s=JSON.parse(sessionStorage.getItem(key));return s?.role==='teacher'&&/^[a-f0-9]{64}$/.test(s.token)&&localStorage.getItem('timetable.rememberedTeacher')===null;},tabKey));
+  const before=requests.filter(r=>r.action==='login').length;
+  await page.reload();await page.locator('form[data-form=teacher]').waitFor();await idle();
+  assert.equal(requests.filter(r=>r.action==='login').length,before);
+  const separate=await context.newPage();
+  try{
+   await separate.goto(pages+'/curriculum/teacher.html');await separate.locator('#password').waitFor();
+   assert(await separate.evaluate(key=>window.opener===null&&sessionStorage.getItem(key)===null&&!TTApi.hasSession('teacher'),tabKey));
+  }finally{await separate.close();}
  });
  await step('Pages displays the mobile student timetable without leaving its own origin',async()=>{
   await page.goto(pages+'/curriculum/');await idle();assert(await page.locator('#sidebar').isHidden());
@@ -148,15 +162,17 @@ try{
  await step('Pages admin login, real D1 save and history work without third-party cookies',async()=>{
   await page.locator('[data-action=logout]').click();await idle();assert.equal(await page.locator('#login-role').inputValue(),'student');assert(await page.locator('#sidebar').isHidden());assert(await page.locator('[data-sidebar-open]').isHidden());
   await page.goto(pages+'/curriculum/admin.html');await idle();await login();await page.locator('[data-action=edit-student]').first().click();await page.locator('#edit-name').waitFor();await idle();await page.locator('#edit-name').fill('Pages입력보호');await page.locator('form[data-form=save-student] button.primary').click();await page.waitForFunction(()=>!document.querySelector('#modal').open);await idle();assert.equal((await h.api('adminStudent',{id:'student-one'},cookieAdmin.cookie)).data.student.name,'Pages입력보호');assert.equal(new URL(page.url()).origin,pages);
-  const storage=await page.evaluate(()=>({local:{...localStorage},session:{...sessionStorage}}));assert(!/[a-f0-9]{64}/.test(JSON.stringify(storage)));assert.equal(JSON.parse(storage.session['timetable.admin']).token,'memory');
+  assert(await page.evaluate(key=>{const s=JSON.parse(sessionStorage.getItem(key));return s?.role==='admin'&&/^[a-f0-9]{64}$/.test(s.token)&&s.expiresAt>Date.now()&&!/[a-f0-9]{64}/.test(JSON.stringify({...localStorage}));},tabKey));
  });
  await step('Pages loads the admin solver tab and blocks a different course term',async()=>{
   await clickMenu(page,page.locator('.admin-nav [data-tab=timetable]'));await idle();
-  assert.equal(await page.getByRole('link',{name:'브라우저에서 계산',exact:true}).getAttribute('href'),api+'/solver');
+  const solver=page.getByRole('link',{name:'브라우저에서 계산',exact:true});
+  assert.equal(await solver.getAttribute('href'),api+'/solver');
+  assert.equal(await solver.getAttribute('target'),'_blank');assert.match(await solver.getAttribute('rel'),/\bnoopener\b/);
   assert(await page.getByRole('button',{name:'솔버 모델 내보내기',exact:true}).isDisabled());
   assert.match(await page.locator('[aria-label="내보내기 오류"]').innerText(),/학기.*다릅니다/);
  });
- await step('Pages opens the course allocation worksheet with the same in-memory admin session',async()=>{
+ await step('Pages 관리자 시수배당표가 같은 탭 새로고침 뒤 복원된다',async()=>{
   await clickMenu(page,page.locator('.admin-nav [data-tab=hours]'));await idle();
   const workbook=page.frameLocator('#course-pane iframe');
   await workbook.locator('.workbook').waitFor();
@@ -167,9 +183,34 @@ try{
   assert.equal(new URL(page.url()).origin,pages);
   assert(requests.some(r=>r.action==='courseWorkspace'&&r.authorized));
   await page.screenshot({path:'test-results/course-mobile.png',fullPage:true});
+  const before=requests.filter(r=>r.action==='login').length;
+  await page.reload();await workbook.locator('.workbook').waitFor();await idle();
+  assert.equal(await page.locator('.admin-nav [data-tab=hours]').getAttribute('aria-current'),'page');
+  assert(await workbook.getByRole('button',{name:'학교 설정',exact:true}).isVisible());
+  assert.equal(requests.filter(r=>r.action==='login').length,before);
+  const separate=await context.newPage();
+  try{
+   await separate.goto(pages+'/curriculum/admin.html');await separate.locator('#password').waitFor();
+   assert(await separate.evaluate(key=>window.opener===null&&sessionStorage.getItem(key)===null&&!TTApi.hasSession('admin'),tabKey));
+  }finally{await separate.close();}
  });
- await step('refresh requires a new login and logout revokes the in-memory Pages session',async()=>{
-  await page.reload();await idle();await page.locator('#password').waitFor();assert.equal(await page.locator('[data-action=new-student]').count(),0);await login();await page.locator('[data-action=logout]').click();await page.locator('#login-role').waitFor();await idle();assert.equal(await page.evaluate(()=>TTApi.hasSession('admin')),false);await page.locator('#login-role').selectOption('admin');
+ await step('Pages 로그아웃은 탭 세션을 지우고 새로고침 뒤 로그인 화면을 표시한다',async()=>{
+  await page.locator('[data-action=logout]').click();await page.locator('#login-role').waitFor();await idle();
+  assert(await page.evaluate(key=>!TTApi.hasSession('admin')&&sessionStorage.getItem(key)===null,tabKey));
+  await page.reload();await page.locator('#login-role').waitFor();assert(await page.locator('#sidebar').isHidden());
+  await page.locator('#login-role').selectOption('admin');
+ });
+ await step('Pages 만료된 탭 세션을 지우고 재로그인을 요구한다',async()=>{
+  const expired=await context.newPage();
+  try{
+   await expired.goto(pages+'/curriculum/admin.html');
+   await expired.locator('#password').fill('1234');await expired.locator('form[data-form=login] button').click();
+   await expired.locator('[data-action=logout]').waitFor();
+   const deadline=await expired.evaluate(key=>JSON.parse(sessionStorage.getItem(key)).expiresAt,tabKey);
+   await expired.clock.setFixedTime(deadline+1);
+   await expired.reload();await expired.locator('#password').waitFor();
+   assert(await expired.evaluate(key=>sessionStorage.getItem(key)===null&&!TTApi.hasSession('admin'),tabKey));
+  }finally{await expired.close();}
  });
  await step('a late Pages term AUTH_REQUIRED leaves the new admin session intact',async()=>{
   const staleTerm=Promise.withResolvers(),termStarted=Promise.withResolvers();
@@ -178,6 +219,7 @@ try{
    await login();await termStarted.promise;
    await page.locator('[data-action=logout]').click();await idle();
    await page.locator('#login-role').selectOption('admin');await login();
+   await page.evaluate(key=>{window.testCurrentTabSession=sessionStorage.getItem(key);},tabKey);
    const term=page.frameLocator('#section-assignment-pane iframe').locator('#targetTerm');
    await term.filter({hasText:'2026학년도 1학기'}).waitFor({state:'attached'});
    const completed=await page.evaluate(()=>TIMETABLE_PERF.filter(r=>r.action==='courseWorkspace').length);
@@ -186,6 +228,7 @@ try{
    assert.equal((await (await rejected).json()).code,'AUTH_REQUIRED');
    await page.waitForFunction(count=>TIMETABLE_PERF.filter(r=>r.action==='courseWorkspace').length>count,completed);
    assert(await page.evaluate(()=>TTApi.hasSession('admin')));
+   assert(await page.evaluate(key=>Boolean(window.testCurrentTabSession)&&window.testCurrentTabSession===sessionStorage.getItem(key),tabKey));
    assert(await page.locator('#student-table').isVisible());
    assert.equal(await page.evaluate(async()=>(await TTApi.request('adminBootstrap',{workspaceOnly:true})).store.term),'2026-2');
   }finally{staleTerm.resolve();}
@@ -201,14 +244,19 @@ try{
   await page.locator('#password').fill('1234');
   await page.locator('form[data-form=login] button').click();
   assert.equal((await (await rejected).json()).code,'AUTH_REQUIRED');
-  await page.waitForFunction(()=>!TTApi.hasSession('admin')&&sessionStorage.getItem('timetable.admin')===null);
+  await page.waitForFunction(key=>!TTApi.hasSession('admin')&&sessionStorage.getItem(key)===null,tabKey);
   assert.equal(await page.locator('#login-role').inputValue(),'admin');
   assert(await page.locator('#sidebar').isHidden());
+  await page.reload();await page.locator('#password').waitFor();assert(await page.locator('#sidebar').isHidden());
  });
  await step('Separate password buttons select the intended role and preserve unsaved settings',async()=>{
   await login();await clickMenu(page,page.locator('[data-action=admin-tab]').filter({hasText:'설정',exact:true}));await idle();
   assert.equal(await page.locator('#password-role').count(),0);assert.equal(await page.locator('[data-action=password-dialog]').count(),2);
   const teacher=await h.login('teacher');
+  const activeTeacher=await context.newPage();
+  await activeTeacher.goto(pages+'/curriculum/teacher.html');
+  await activeTeacher.locator('#password').fill('1234');await activeTeacher.locator('form[data-form=login] button').click();
+  await activeTeacher.locator('[data-action=logout]').waitFor();
   const preparedTeacher=await context.newPage();
   await preparedTeacher.goto(pages+'/curriculum/teacher.html');
   await preparedTeacher.waitForFunction(()=>window.TIMETABLE_PERF?.some(r=>r.action==='passwordParameters'));
@@ -226,6 +274,10 @@ try{
   await page.locator('form[data-form=password] button.primary').click();await page.waitForFunction(()=>!document.querySelector('#modal').open);await idle();
   assert.equal(await page.locator('#set-school').inputValue(),'비밀번호 변경 중 설정 유지');assert.equal(await page.locator('#password-new').count(),0);
   assert.equal((await h.api('teacherBootstrap',{},teacher.cookie)).status,401);await h.login('teacher','교사5678');assert.equal((await h.api('adminBootstrap',{},cookieAdmin.cookie)).status,200);
+  await activeTeacher.reload();await activeTeacher.locator('#password').waitFor();
+  assert(await activeTeacher.evaluate(key=>sessionStorage.getItem(key)===null&&!TTApi.hasSession('teacher'),tabKey));
+  await activeTeacher.close();
+  assert(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key))?.role==='admin',tabKey));
   await preparedTeacher.locator('#password').fill('교사5678');await preparedTeacher.locator('form[data-form=login] button').click();
   await preparedTeacher.locator('[data-action=teacher-tab]').first().waitFor({state:'attached'});
   assert.equal(await preparedTeacher.evaluate(()=>TIMETABLE_PERF.filter(r=>r.action==='login').length),2,'changed credentials refresh the prepared epoch and retry once');
@@ -241,8 +293,117 @@ try{
   await page.screenshot({path:'test-results/password-admin-desktop.png',fullPage:true});
   await page.locator('form[data-form=password] button.primary').click();await page.locator('#password').waitFor();await idle();
   assert.equal((await h.api('adminBootstrap',{},cookieAdmin.cookie)).status,401);assert.equal((await h.api('teacherBootstrap',{},teacher.cookie)).status,200);
-  assert.equal(await page.evaluate(()=>TTApi.hasSession('admin')),false);await page.locator('#password').fill('관리자5678');await page.locator('form[data-form=login] button').click();await page.locator('[data-action=password-dialog]').first().waitFor();await idle();
+  assert(await page.evaluate(key=>!TTApi.hasSession('admin')&&sessionStorage.getItem(key)===null,tabKey));await page.locator('#password').fill('관리자5678');await page.locator('form[data-form=login] button').click();await page.locator('[data-action=password-dialog]').first().waitFor();await idle();
  });
+
+ let adminPassword='관리자5678';
+ for(const statement of demoSeed().trim().split(/;\s*/).filter(Boolean))
+  await h.sql(statement.replace(/\b(FROM|INTO|UPDATE) (workspace|sheets)\b/g,'$1 ca_$2'));
+ const fixtureAdmin=await h.login('admin',adminPassword);
+ const fixtureSettings=(await h.api('adminBootstrap',{},fixtureAdmin.cookie)).data.store.settings;
+ assert((await h.mutation('saveSettings',{settings:{...fixtureSettings,courseAllocationTeachers:true}},fixtureAdmin.cookie)).ok);
+ const editor=await context.newPage(),otherAdmin=await context.newPage();
+ for(const [tab,peer] of [[editor,'192.0.2.10'],[otherAdmin,'192.0.2.11']]){
+  virtualPeers.set(tab,peer);tab.on('pageerror',e=>errors.push(e.message));
+  await tab.setViewportSize({width:1440,height:1000});
+  await tab.goto(pages+'/curriculum/admin.html');
+ }
+ const courseFrame=editor.locator('#course-pane iframe'),book=editor.frameLocator('#course-pane iframe');
+ const teacherName=book.locator('[data-edit=teacher-name][data-id=teacher-d1]'),sheetSave=book.locator('[data-action=save-sheet]');
+ const chooseSheet=id=>book.locator('[data-sheet="'+id+'"]').click();
+ const signIn=async(tab,role,password)=>{
+  await tab.locator('#login-role').selectOption(role);
+  await tab.locator('#password').fill(password);
+  await tab.locator('form[data-form=login] button').click();
+  await tab.locator('[data-action=logout]').waitFor();
+ };
+ const openCourse=async()=>{await clickMenu(editor,editor.locator('#sidebar [data-tab=hours]'));await book.locator('.workbook').waitFor();};
+ const setDraft=async name=>{await teacherName.fill(name);await teacherName.press('Tab');};
+ const markFrame=()=>editor.evaluate(()=>{window.reviewCourseFrame=document.querySelector('#course-pane iframe');});
+ const sameFrame=()=>editor.evaluate(()=>window.reviewCourseFrame===document.querySelector('#course-pane iframe'));
+ const responseFor=(path,request)=>request.url()===api+'/api/courseWorkspace'&&request.postDataJSON()?.method==='PUT'&&request.postDataJSON()?.path===path;
+ const rejectedWrite=async(path,click)=>{
+  const response=editor.waitForResponse(r=>responseFor(path,r.request()));
+  await click();
+  const result=await response;assert.equal(result.status(),401);assert.equal((await result.json()).code,'AUTH_REQUIRED');
+  await editor.locator('#password').waitFor();
+  assert(await sameFrame());assert(await courseFrame.isHidden());
+  assert(await editor.evaluate(key=>sessionStorage.getItem(key)===null&&!TTApi.hasSession('admin'),tabKey));
+ };
+ const saveDraft=async expected=>{
+  const response=editor.waitForResponse(r=>responseFor('/sheets/d1',r.request()));
+  await sheetSave.click();assert.equal((await response).status(),200);
+  await book.getByText('저장됨',{exact:true}).waitFor();
+  assert.equal((await h.sql("SELECT json_extract(payload,'$.teachers[0].name') AS name FROM ca_sheets WHERE id='d1'")).results[0].name,expected);
+ };
+ const changeAdminFromOtherTab=async next=>{
+  await signIn(otherAdmin,'admin',adminPassword);
+  await clickMenu(otherAdmin,otherAdmin.locator('#sidebar [data-tab=settings]'));
+  await otherAdmin.getByRole('button',{name:'관리자 비밀번호 변경',exact:true}).click();
+  await otherAdmin.locator('#password-current').fill(adminPassword);
+  await otherAdmin.locator('#password-new').fill(next);
+  await otherAdmin.locator('#password-confirm').fill(next);
+  const response=otherAdmin.waitForResponse(r=>r.url()===api+'/api/changePassword');
+  await otherAdmin.locator('form[data-form=password] button.primary').click();
+  assert.equal((await response).status(),200);await otherAdmin.locator('#password').waitFor();
+  adminPassword=next;
+ };
+ const resumeEditor=async()=>{await signIn(editor,'admin',adminPassword);await courseFrame.waitFor();};
+ await step('Pages 시수배당 삭제 401 뒤 같은 iframe과 다른 교과군 미저장 입력을 복원한다',async()=>{
+  await signIn(editor,'admin',adminPassword);await openCourse();await markFrame();
+  await setDraft('가상삭제401보존');
+  await chooseSheet('d2');await book.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
+  await book.locator('[data-action=delete-dept]').click();
+  const confirm=book.locator('#dialog');
+  await changeAdminFromOtherTab('가상관리자9012');
+  await rejectedWrite('/global',()=>confirm.getByRole('button',{name:'삭제',exact:true}).click());
+  await resumeEditor();assert(await sameFrame());
+  await confirm.getByRole('button',{name:'취소',exact:true}).click();
+  assert(await book.locator('[data-sheet=d2]').isVisible());
+  await chooseSheet('d1');assert.equal(await teacherName.inputValue(),'가상삭제401보존');
+  await saveDraft('가상삭제401보존');
+  assert.equal((await h.sql("SELECT count(*) AS n FROM ca_sheets WHERE id='d2'")).results[0].n,1);
+ });
+ await step('Pages 시수배당 저장 401 뒤 같은 역할과 학기의 입력을 다시 저장한다',async()=>{
+  await markFrame();await setDraft('가상저장401보존');
+  await changeAdminFromOtherTab('가상관리자3456');
+  await rejectedWrite('/sheets/d1',()=>sheetSave.click());
+  await resumeEditor();assert(await sameFrame());assert.equal(await teacherName.inputValue(),'가상저장401보존');
+  await editor.getByText('이전 세션의 미저장 입력을 복원했습니다',{exact:true}).waitFor();
+  await saveDraft('가상저장401보존');
+ });
+ await step('Pages 시수배당 작업본은 다른 역할 재로그인과 명시적 로그아웃에서 폐기한다',async()=>{
+  await markFrame();await setDraft('가상역할변경폐기');
+  await h.sql("DELETE FROM sessions WHERE role='admin'");
+  await rejectedWrite('/sheets/d1',()=>sheetSave.click());
+  await signIn(editor,'teacher','교사5678');
+  assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));
+  await openCourse();assert.equal(await teacherName.inputValue(),'가상저장401보존');
+  await markFrame();await setDraft('가상로그아웃폐기');
+  editor.once('dialog',dialog=>dialog.accept());
+  await editor.locator('[data-action=logout]').click();await editor.locator('#login-role').waitFor();
+  assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));
+  await signIn(editor,'admin',adminPassword);await openCourse();
+  assert.equal(await teacherName.inputValue(),'가상저장401보존');
+ });
+ for(const [module,change] of [
+  ['운영',async admin=>{
+   assert((await h.mutation('createTerm',{term:'2027-1'},admin.cookie)).ok);
+   assert((await h.mutation('switchTerm',{term:'2027-1'},admin.cookie)).ok);
+  }],
+  ['시수배당',async admin=>{
+   assert((await h.api('courseWorkspace',{role:'admin',path:'/term',method:'POST',data:{term:'2027-2'}},admin.cookie)).ok);
+  }]
+ ])await step(`Pages 시수배당 작업본은 ${module} 학기가 달라지면 폐기한다`,async()=>{
+  await markFrame();await setDraft('가상학기변경폐기');
+  await h.sql("DELETE FROM sessions WHERE role='admin'");
+  await rejectedWrite('/sheets/d1',()=>sheetSave.click());
+  await change(await h.login('admin',adminPassword));
+  await resumeEditor();assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));
+  if(module==='운영')assert.equal(await teacherName.inputValue(),'가상저장401보존');
+  else await book.getByRole('heading',{name:'새 교과군',exact:true}).waitFor();
+ });
+ await editor.close();await otherAdmin.close();
  // Intercepted browser requests can omit network preflights; pages-api.test covers them separately.
  assert(requests.filter(r=>r.method==='POST').every(r=>r.origin===pages));assert(requests.some(r=>r.action==='saveStudent'&&r.authorized));assert.deepEqual(errors,[]);
  await writeFile('test-results/pages-browser.json',JSON.stringify({steps,requests,errors},null,2)+'\n');

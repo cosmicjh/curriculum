@@ -48,8 +48,8 @@ const heading=(t,s,b='')=>`<div class="page-heading"><div><h1>${t}</h1></div><di
 const columns=()=>state.school.grades.flatMap(g=>[...Array.from({length:g.classCount},(_,i)=>({grade:g.grade,label:`${g.grade}-${i+1}`,caption:String(i+1),kind:'homeroom'})),...Array.from({length:g.movingCount},(_,i)=>({grade:g.grade,label:`${g.grade}${C.letter(i+1)}`,caption:`${g.grade}${C.letter(i+1)}`,kind:'moving'}))]);
 function toast(t,error=false){const x=document.querySelector('#toast');x.textContent=t;x.className=`show ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>x.className='',error?6000:3000);}
 
-function mutate(label,fn){if(!cloud.ready||cloud.saving||cloud.loading){toast('연결 또는 저장을 확인하세요.',true);return false;}try{const next=C.clone(state);fn(next);S.invalidateParts(next);C.assertState(next);next.history.unshift({at:new Date().toISOString(),action:label});next.history=next.history.slice(0,200);state=next;for(const d of state.departments)if(!cloud.globalBase.departmentIds.includes(d.id))cloud.loaded.add(d.id);markDirty();render();return true;}catch(err){toast(err.message,true);return false;}}
-function route(v){if(v==='settings'&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}ui.view=v;render();}
+function mutate(label,fn,paint=render){if(!cloud.ready||cloud.saving||cloud.loading){toast('연결 또는 저장을 확인하세요.',true);return false;}try{const next=C.clone(state);fn(next);S.invalidateParts(next);C.assertState(next);next.history.unshift({at:new Date().toISOString(),action:label});next.history=next.history.slice(0,200);state=next;for(const d of state.departments)if(!cloud.globalBase.departmentIds.includes(d.id))cloud.loaded.add(d.id);markDirty();paint();return true;}catch(err){toast(err.message,true);return false;}}
+function route(v){if(v==='settings'&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}if(!canLeaveSchoolSettings())return;ui.view=v;render();}
 
 var GridUi=(function(){
 function canAllocate(state,teacherId,group){
@@ -102,11 +102,20 @@ document.fonts?.addEventListener?.('loadingdone',scheduleHorizontalAlignment);
 function render(){
   if(renderPause){paintPending=true;return;}paintPending=false;pendingCellPaint=[];panelPaintPending=false;
   if(rowOrderGesture||rowOrderKeyboard)cancelRowOrder();
+  cancelDepartmentDrag();
+  if(departmentRename)finishDepartmentRename(false);
   ui.deptId=dept().id;
   const old=document.querySelector('.sheet-scroll'),oldPlan=document.querySelector('.plan-scroll'),scroll=old?{left:old.scrollLeft,top:old.scrollTop,planTop:oldPlan?.scrollTop??0}:null;
-  const dock=document.querySelector('.sheet-tabs'),dockLeft=dock?.scrollLeft??0,admin=ui.mode==='admin';
+  const admin=ui.mode==='admin';
   const nav=[['sheet','배당표'],...(admin?[['settings','학교 설정']]:[]),['validation','검증']];
-  app.innerHTML=`<div class="workbook">
+  let dock=app.querySelector('.sheet-dock');
+  if(!dock){
+    app.innerHTML='<div class="workbook"><footer class="sheet-dock"><div class="sheet-tabs" role="tablist" aria-label="교과군"></div><span class="row-order-sr" data-department-status role="status"></span></footer></div>';
+    dock=app.querySelector('.sheet-dock');
+  }
+  while(dock.previousSibling)dock.previousSibling.remove();
+  // Keep tab nodes mounted between clicks, including while another sheet loads.
+  dock.insertAdjacentHTML('beforebegin',`
     <header class="workbook-header">
       <div class="workbook-brand"><strong>시수배당표</strong><div class="workbook-term"><span title="시수배당 학기">${state.school.year}학년도 ${state.school.semester}학기</span>${admin?btn('switch-term','학기 전환','','small',`aria-haspopup="dialog" ${cloud.saving||cloud.loading?'disabled':''}`):''}</div><span class="platform-term" hidden></span></div>
       <div class="header-actions"><span class="header-save">${cloud.loading?'자료 조회 중':cloud.dirty.has(dept().id)||cloud.globalDirty?'저장 전':'저장됨'}</span>${btn('save-sheet',e(dept().name)+' 저장','','primary',`data-id="${dept().id}" ${cloud.saving||cloud.loading?'disabled':''}`)}</div>
@@ -115,11 +124,177 @@ function render(){
     ${ui.mode==='admin'&&ui.importedDeptIds?.some(id=>cloud.dirty.has(id))?`<p class="hours-import-pending" data-pending="import">분반배정 가져오기 적용됨 · 저장할 교과군: ${ui.importedDeptIds.filter(id=>cloud.dirty.has(id)).map(id=>e(state.departments.find(d=>d.id===id)?.name)).join(' · ')}</p>`:''}
     ${ui.mode==='admin'&&ui.resetDeptIds?.some(id=>cloud.dirty.has(id))?`<p class="hours-import-pending" data-pending="reset">초기화 적용됨 · 저장할 교과군: ${ui.resetDeptIds.filter(id=>cloud.dirty.has(id)).map(id=>e(state.departments.find(d=>d.id===id)?.name)).join(' · ')}</p>`:''}
     ${!draft()?`<div class="notice neutral">${e(dept().name)} · ${statusText[dept().status]}</div>`:''}
-    <main id="main" class="${ui.view==='sheet'?'sheet-main':'page-main'}">${({sheet:sheetView,settings:settingsView,validation:validationView}[ui.view]??sheetView)()}</main>
-    <footer class="sheet-dock"><div class="sheet-tabs" role="tablist" aria-label="교과군">${state.departments.map(d=>`<button type="button" role="tab" aria-selected="${d.id===dept().id}" data-sheet="${d.id}" class="sheet-tab ${d.id===dept().id?'active':''}">${e(d.name)}<i class="unsaved-dot" ${cloud.dirty.has(d.id)?'':'hidden'}></i></button>`).join('')}${admin?btn('new-dept','+','','sheet-add','aria-label="교과군 추가"'):''}</div></footer>
-  </div>`;
+    <main id="main" class="${ui.view==='sheet'?'sheet-main':'page-main'}">${({sheet:sheetView,settings:settingsView,validation:validationView}[ui.view]??sheetView)()}</main>`);
+  paintDepartmentTabs();
   setPlatformTerm(cloud.activeTerm);
-  applyFrameSize();alignHorizontalScroll(scroll?.left);observeHorizontalFrames();const next=document.querySelector('.sheet-scroll');if(scroll&&next){next.scrollLeft=scroll.left;next.scrollTop=scroll.top;const plan=document.querySelector('.plan-scroll');if(plan){plan.scrollLeft=scroll.left;plan.scrollTop=scroll.planTop;}}const tabs=document.querySelector('.sheet-tabs');if(tabs)tabs.scrollLeft=dockLeft;applyHighlight();
+  applyFrameSize();alignHorizontalScroll(scroll?.left);observeHorizontalFrames();const next=document.querySelector('.sheet-scroll');if(scroll&&next){next.scrollLeft=scroll.left;next.scrollTop=scroll.top;const plan=document.querySelector('.plan-scroll');if(plan){plan.scrollLeft=scroll.left;plan.scrollTop=scroll.planTop;}}applyHighlight();
+}
+function paintDepartmentTabs(){
+  const tabs=app.querySelector('.sheet-tabs'),admin=ui.mode==='admin';
+  const current=[...tabs.querySelectorAll('[data-sheet]')];
+  if(current.length!==state.departments.length||current.some((tab,i)=>tab.dataset.sheet!==state.departments[i].id)){
+    tabs.innerHTML=state.departments.map(d=>`<button type="button" role="tab" data-sheet="${d.id}" class="sheet-tab"><span></span><i class="unsaved-dot" aria-hidden="true"></i></button>`).join('');
+  }
+  const add=tabs.querySelector('.sheet-add');
+  if(admin&&!add)tabs.insertAdjacentHTML('beforeend',btn('new-dept','+','','sheet-add','aria-label="교과군 추가"'));
+  else if(!admin)add?.remove();
+  [...tabs.querySelectorAll('[data-sheet]')].forEach((tab,i)=>{
+    const d=state.departments[i],active=d.id===ui.deptId,editable=admin&&d.status==='draft',movable=editable&&state.departments.length>1;
+    tab.querySelector('span').textContent=d.name;
+    tab.classList.toggle('active',active);
+    tab.setAttribute('aria-selected',String(active));
+    tab.querySelector('.unsaved-dot').hidden=!cloud.dirty.has(d.id);
+    tab.toggleAttribute('data-department-edit',editable);
+    tab.toggleAttribute('data-department-drag',movable);
+    Object.assign(tab.style,{cursor:movable?'grab':'',touchAction:movable?'pan-y':'',userSelect:movable?'none':''});
+    if(editable){
+      tab.setAttribute('aria-keyshortcuts',movable?'Alt+ArrowLeft Alt+ArrowRight F2':'F2');
+      tab.title=(movable?'드래그 또는 Alt+방향키로 이동 · ':'')+'두 번 클릭 또는 F2로 이름 변경';
+    }else{
+      tab.removeAttribute('aria-keyshortcuts');
+      tab.removeAttribute('title');
+    }
+  });
+}
+let departmentDrag=null,departmentRename=null,ignoreDepartmentClick=false,departmentTabSelection;
+const departmentTab=id=>app.querySelector(`[data-sheet="${CSS.escape(id)}"]`);
+function announceDepartment(message){app.querySelector('[data-department-status]').textContent=message;}
+function departmentEditError(id){
+  if(!cloud.admin||ui.mode!=='admin')return '관리자 모드에서 실행하세요.';
+  if(!cloud.ready||cloud.saving||cloud.loading||cloud.fullLoading||ui.printing)return '자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.';
+  if(state.departments.find(d=>d.id===id)?.status!=='draft')return '교과군의 입력을 다시 열어 주세요.';
+  if(schoolFormEdited())return '학교 설정을 먼저 저장하세요.';
+  return '';
+}
+function moveDepartment(id,index){
+  const error=departmentEditError(id);
+  if(error){toast(error,true);return;}
+  const from=state.departments.findIndex(d=>d.id===id);
+  if(index<0||index>=state.departments.length||index===from)return;
+  if(mutate('교과군 순서 변경',s=>{const [moved]=s.departments.splice(from,1);s.departments.splice(index,0,moved);})){
+    const tab=departmentTab(id);tab.focus();tab.scrollIntoView({block:'nearest',inline:'nearest'});
+    announceDepartment(`${tab.textContent} 교과군을 ${index+1}번째로 이동했습니다.`);
+  }
+}
+function clearDepartmentDrop(target){
+  if(!target)return;
+  target.removeAttribute('data-department-drop');
+  target.style.boxShadow='';
+}
+function cancelDepartmentDrag(){
+  if(!departmentDrag)return;
+  const {tab,pointerId,target}=departmentDrag;
+  departmentDrag=null;
+  tab.style.opacity='';
+  tab.style.cursor='grab';
+  clearDepartmentDrop(target);
+  if(tab.hasPointerCapture(pointerId))tab.releasePointerCapture(pointerId);
+}
+document.addEventListener('pointerdown',event=>{
+  ignoreDepartmentClick=false;
+  const tab=event.target.closest?.('[data-department-drag]');
+  if(!tab||event.button!==0||!event.isPrimary||departmentDrag||departmentRename||departmentEditError(tab.dataset.sheet))return;
+  departmentDrag={tab,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,active:false,target:null};
+});
+document.addEventListener('pointermove',event=>{
+  const drag=departmentDrag;
+  if(!drag||drag.pointerId!==event.pointerId)return;
+  if(!drag.active){
+    if(Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<6)return;
+    drag.active=true;ignoreDepartmentClick=true;drag.tab.setPointerCapture(drag.pointerId);
+    drag.tab.style.opacity='.55';
+    drag.tab.style.cursor='grabbing';
+  }
+  event.preventDefault();
+  const strip=drag.tab.parentElement,rect=strip.getBoundingClientRect(),x=event.clientX;
+  clearDepartmentDrop(drag.target);
+  drag.target=null;
+  if(x<rect.left||x>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)return;
+  if(x<rect.left+20)strip.scrollLeft-=14;
+  if(x>rect.right-20)strip.scrollLeft+=14;
+  const tabs=[...strip.querySelectorAll('[data-sheet]')];
+  const index=tabs.findIndex(tab=>x<tab.getBoundingClientRect().right);
+  const target=tabs[index<0?tabs.length-1:index];
+  if(target===drag.tab)return;
+  drag.target=target;
+  const before=tabs.indexOf(target)<tabs.indexOf(drag.tab);
+  target.dataset.departmentDrop=before?'before':'after';
+  target.style.boxShadow=`inset ${before?2:-2}px 0 var(--ui-ink)`;
+},{passive:false});
+document.addEventListener('pointerup',event=>{
+  const drag=departmentDrag;
+  if(!drag||drag.pointerId!==event.pointerId)return;
+  const index=state.departments.findIndex(d=>d.id===drag.target?.dataset.sheet);
+  cancelDepartmentDrag();
+  if(index>=0)moveDepartment(drag.tab.dataset.sheet,index);
+});
+for(const type of ['pointercancel','lostpointercapture'])document.addEventListener(type,event=>{
+  if(departmentDrag?.pointerId===event.pointerId&&(type==='pointercancel'||event.target===departmentDrag.tab))cancelDepartmentDrag();
+});
+window.addEventListener('blur',cancelDepartmentDrag);
+window.addEventListener('resize',cancelDepartmentDrag);
+document.addEventListener('click',event=>{
+  if(ignoreDepartmentClick&&event.detail>0&&event.target.closest?.('[data-sheet]')){
+    event.preventDefault();event.stopImmediatePropagation();
+  }
+},true);
+document.addEventListener('dblclick',async event=>{
+  const tab=event.target.closest?.('[data-department-edit]');
+  if(!tab||ignoreDepartmentClick)return;
+  if(cloud.loading)await departmentTabSelection;
+  await beginDepartmentRename(tab.dataset.sheet);
+});
+document.addEventListener('keydown',event=>{
+  if(event.defaultPrevented||event.isComposing)return;
+  if(event.key==='Escape'&&departmentDrag?.active){
+    event.preventDefault();cancelDepartmentDrag();announceDepartment('교과군 순서 변경을 취소했습니다.');return;
+  }
+  const tab=event.target.closest?.('[data-department-edit]');
+  if(!tab||event.ctrlKey||event.metaKey||event.shiftKey||departmentDrag?.active)return;
+  const id=tab.dataset.sheet;
+  if(event.key==='F2'&&!event.altKey){event.preventDefault();beginDepartmentRename(id);}
+  if(event.altKey&&['ArrowLeft','ArrowRight'].includes(event.key)){
+    event.preventDefault();
+    moveDepartment(id,state.departments.findIndex(d=>d.id===id)+(event.key==='ArrowLeft'?-1:1));
+  }
+});
+async function beginDepartmentRename(id){
+  const error=departmentEditError(id);
+  if(error){toast(error,true);return;}
+  if(departmentRename)return;
+  if(!cloud.loaded.has(id)||ui.view!=='sheet'){ui.view='sheet';await selectDept(id);}
+  if(departmentRename||departmentEditError(id)||!cloud.loaded.has(id))return;
+  const tab=departmentTab(id),d=state.departments.find(d=>d.id===id),input=document.createElement('input');
+  input.type='text';input.className='department-name-input';input.defaultValue=d.name;input.maxLength=30;
+  Object.assign(input.style,{flex:'none',width:'min(16rem,100%)',minHeight:tab.offsetHeight+'px',fontSize:'12px'});
+  input.setAttribute('aria-label',d.name+' 교과군 이름 변경');
+  departmentRename={tab,input,id};
+  tab.replaceWith(input);
+  input.addEventListener('keydown',event=>{
+    if(event.isComposing||!['Enter','Escape'].includes(event.key))return;
+    event.preventDefault();finishDepartmentRename(event.key==='Enter',true);
+  });
+  input.addEventListener('blur',()=>{if(departmentRename?.input===input)finishDepartmentRename(true);});
+  input.focus();input.select();
+}
+function finishDepartmentRename(apply,focus=false){
+  const {tab,input,id}=departmentRename;
+  departmentRename=null;
+  input.replaceWith(tab);
+  if(apply){
+    const error=departmentEditError(id),name=input.value.trim();
+    if(error)toast(error,true);
+    else if(name!==state.departments.find(d=>d.id===id).name)
+      mutate('교과군 이름 변경',s=>renameDepartment(s,id,name),()=>{
+        paintDepartmentTabs();paintSaveState();
+        if(id!==ui.deptId)return;
+        app.querySelector('.sheet-title-line h1').textContent=name;
+        app.querySelector('[data-action=save-sheet]').textContent=name+' 저장';
+        app.querySelector('#course-plan-frame').setAttribute('aria-label',name+' 개설 과목 계획');
+        app.querySelector('#teacher-allocation-frame').setAttribute('aria-label',name+' 교사별 시수 배당표');
+      });
+  }
+  if(focus)tab.focus();
 }
 let catalogCache=null;
 const expandedCatalogs=new WeakSet();
@@ -314,7 +489,7 @@ function sheetView(){
   const body=ts.map((t,ti)=>{const rows=gm.rows(t),unmapped=gm.unmapped(t.id);return rows.map((r,ri)=>{const c=cs.find(c=>c.id===r.courseId),gs=c?gm.groups(c.id):[];return `<tr class="teacher-row ${ri===0?'teacher-start':''}" data-teacher="${t.id}" data-course="${r.courseId}">${ri===0?`<td class="sticky-teacher teacher-name-cell" data-teacher="${t.id}" rowspan="${rows.length}"><div class="teacher-identity"><input data-edit="teacher-name" data-id="${t.id}" value="${e(t.name)}" placeholder="교사명" size="4" maxlength="50" aria-label="교사 ${ti+1} 이름" ${editable?'':'disabled'}><label class="lead-teacher"><input type="checkbox" data-edit="teacher-lead" data-id="${t.id}" aria-label="교사 ${ti+1} 부장" ${t.isLead?'checked':''} ${editable?'':'disabled'}><span>부장</span></label></div><div class="teacher-row-actions">${rowOrderHandle('teacher',t.id,C.teacherLabel(t,ti),editable&&ts.length>1)}${btn('new-teacher-subject','+ 과목','','mini',`data-id="${t.id}" ${editable?'':'disabled'}`)}${btn('delete-teacher','교사 삭제','','mini muted',`data-id="${t.id}" ${editable?'':'disabled'}`)}</div>${unmapped.length?`<button class="unmapped-link" data-action="alias" data-id="${t.id}">과목 연결 ${C.sum(unmapped.map(a=>a.hours))}h</button>`:''}</td>`:''}<td class="sticky-subject teacher-subject-cell"><div class="teacher-course-control"><select data-edit="teacher-course" data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} 담당 과목" ${editable?'':'disabled'}><option value="">담당 과목 선택</option>${cs.map(x=>`<option value="${x.id}" ${x.id===r.courseId?'selected':''}>${e(x.name)} (${x.grade}학년)</option>`).join('')}</select>${c||rows.length>1?btn('remove-teacher-course','삭제','','course-delete',`data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} ${e(c?.name??'빈 과목 행')} 삭제" ${editable?'':'disabled'}`):''}</div></td>${cols.map(col=>{if(!c||col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(!g)return '<td class="unopened-cell"></td>';const ready=ui.mode==='input'&&editable&&gm.canAllocate(t.id,g)?'allocation-ready':'';if(g.legacy.length){const h=C.sum(g.legacy.filter(a=>a.teacherId===t.id).map(a=>a.hours));return `<td class="pending-cell ${C.isSplitGroup(g)?'large-cell':''} ${ready}">${btn('resolve-pool',h||'·','','cell-button',`data-id="${g.id}" data-teacher="${t.id}" title="원본 합산 배정을 하위 분반에 나누기" ${editable?'':'disabled'}`)}</td>`;}if(C.isSplitGroup(g)){const actual=g.slots.map(s=>({label:s.label,hours:gm.assignment(t.id,s.id)})).filter(a=>a.hours),h=C.sum(actual.map(a=>a.hours)),labels=actual.map(a=>a.label).join(' · ');return `<td class="large-cell ${ready}"><button type="button" data-action="teacher-split" data-id="${g.id}" data-teacher="${t.id}" class="cell-button split-assignment" title="${labels||'실제 분반 선택'}" aria-label="교사 ${ti+1} ${g.label} 실제 분반 배정" ${editable?'':'disabled'}><span>${h||'선택'}</span>${labels?`<small>${e(labels)}</small>`:''}</button></td>`;}const s=g.slots[0],h=gm.assignment(t.id,s.id)||'';return `<td class="assignment-cell ${ready}"><input data-edit="allocation" data-teacher="${t.id}" data-section="${s.id}" type="number" min="0" max="${s.hours}" value="${h}" aria-label="교사 ${ti+1} ${e(c.name)} ${col.label} 담당 시수" ${editable?'':'disabled'}></td>`;}).join('')}${ri===0?`<td class="sum-cell teacher-sum" data-teacher-sum="${t.id}" rowspan="${rows.length}">${gm.hours(t.id)||''}</td>`:''}</tr>`;}).join('');}).join('');
   const tableStyle=`width:calc(var(--frozen-width) + var(--class-width) * ${cols.length} + var(--total-width))`,colgroup=`<colgroup><col class="teacher-width"><col class="subject-width">${cols.map(()=>'<col class="class-width">').join('')}<col class="total-width"></colgroup>`;
   const classHeaders=cols.map(col=>`<th scope="col" data-column="${col.label}" class="${col.kind==='moving'?'moving-head':''}">${col.caption}</th>`).join('');
-  return `<div class="sheet-heading"><div class="sheet-title-line"><h1>${e(d.name)}</h1>${admin?btn('rename-dept','이름 변경','','small ghost',draft()?'':'disabled'):''}<span class="sheet-overview">${m.courseCount}개 과목 · ${m.planned}시간</span>${badge(statusText[d.status])}</div><div class="selection-context" role="status" aria-live="polite"></div></div>
+  return `<div class="sheet-heading"><div class="sheet-title-line"><h1 style="min-width:0;overflow-wrap:anywhere">${e(d.name)}</h1>${admin?btn('rename-dept','이름 변경','','small ghost',editable?'':'disabled')+btn('delete-dept','교과군 삭제','','small ghost',`aria-haspopup="dialog" ${!editable||state.departments.length===1?'disabled':''}`):''}<span class="sheet-overview">${m.courseCount}개 과목 · ${m.planned}시간</span>${badge(statusText[d.status])}</div><div class="selection-context" role="status" aria-live="polite"></div></div>
   <div class="sheet-canvas">
     <section id="course-plan-frame" class="plan-scroll" data-scroll="plan" tabindex="0" aria-label="${e(d.name)} 개설 과목 계획">
       <table class="allocation-table plan-table" style="${tableStyle}">${colgroup}<thead><tr class="grade-bands"><th scope="col" class="sticky-teacher" rowspan="2">개설 과목</th><th scope="col" class="sticky-subject subject-heading" rowspan="2"><span>과목</span>${admin?btn('new-custom','과목 직접 추가','','header-add',editable?'':'disabled'):''}</th>${state.school.grades.map(g=>g.classCount+g.movingCount?`<th scope="colgroup" colspan="${g.classCount+g.movingCount}" class="grade-band">${g.grade}학년</th>`:'').join('')}<th scope="col" rowspan="2" class="total-head">합계</th></tr><tr class="class-labels">${classHeaders}</tr></thead>
@@ -333,11 +508,16 @@ function validationView(){const issues=C.validate(state,dept().id),labels={teach
 
 function showDialog(title,body,submit,save='적용',wide=false){dialog.className=wide?'wide':'';dialog.innerHTML=`<form id="dialog-form"><div class="dialog-head"><h2 id="dialog-title">${title}</h2>${btn('close-dialog','','close','ghost','aria-label="닫기"')}</div><div class="dialog-body">${body}</div><div id="dialog-error" class="dialog-error" role="alert"></div><div class="dialog-footer">${submit?`<button type="submit" class="primary">${save}</button>`:''}</div></form>`;document.querySelector('#dialog-form').onsubmit=async event=>{event.preventDefault();try{await submit?.(new FormData(event.currentTarget),event.currentTarget);}catch(err){document.querySelector('#dialog-error').textContent=err.message;}};if(!dialog.open)dialog.showModal();dialog.scrollTop=0;}
 function confirmDialog(title,body,fn,save='확인'){showDialog(title,`<p>${body}</p>`,()=>{if(fn()!==false)dialog.close();},save);}
+function schoolFormEdited(){return [...app.querySelectorAll('#school-form input:not([readonly])')].some(input=>input.value!==input.defaultValue);}
+function canLeaveSchoolSettings(){
+  if(!schoolFormEdited())return true;
+  toast('학교 설정을 먼저 저장하세요.',true);
+  return false;
+}
 function assertCanSwitchTerm(){
   if(!cloud.admin)throw Error('관리자 모드에서 실행하세요.');
   if(!cloud.ready||cloud.saving||cloud.loading||ui.printing)throw Error('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.');
-  const edited=[...app.querySelectorAll('#school-form input:not([readonly])')].some(input=>input.value!==input.defaultValue);
-  if(cloud.dirty.size||cloud.globalDirty||edited)throw Error('현재 학기의 변경 내용을 먼저 저장하세요.');
+  if(cloud.dirty.size||cloud.globalDirty||schoolFormEdited())throw Error('현재 학기의 변경 내용을 먼저 저장하세요.');
 }
 
 async function openTermDialog(){
@@ -400,7 +580,56 @@ async function openTermDialog(){
   });
   paintTarget();
 }
-function deptDialog(rename=false){showDialog(rename?'교과군 시트 이름 변경':'교과군 시트 추가',`<label class="field">교과군명<input name="name" value="${rename?e(dept().name):''}" placeholder="예: 기술·가정, 교양" maxlength="30" required></label><p>학교의 교과 업무 분장에 맞게 시트 이름을 지정합니다.</p>`,f=>{const name=String(f.get('name')).trim();if(!name)throw new Error('교과군명을 입력하세요.');let created;if(mutate(rename?'교과군 이름 변경':`${name} 시트 추가`,s=>{if(s.departments.some(d=>d.name===name&&(!rename||d.id!==dept().id)))throw new Error('같은 이름의 교과군이 있습니다.');if(rename){C.assertDraft(s,dept().id);s.departments.find(d=>d.id===dept().id).name=name;}else{created=C.uid('d');s.departments.push({id:created,name,status:'draft',sourceTotal:null,note:''});C.addTeacher(s,created);}})){dialog.close();if(created){ui.deptId=created;ui.catalogGroup=R.suggestedGroup(name);cloud.context=null;}ui.view='sheet';render();}},rename?'이름 변경':'시트 추가');}
+function checkDepartmentName(s,name,id){
+  if(!name)throw Error('교과군명을 입력하세요.');
+  if(name.length>30)throw Error('교과군명은 30자까지 입력할 수 있습니다.');
+  if(s.departments.some(d=>d.id!==id&&d.name===name))throw Error('같은 이름의 교과군이 있습니다.');
+}
+function renameDepartment(s,id,name){
+  C.assertDraft(s,id);checkDepartmentName(s,name,id);
+  s.departments.find(d=>d.id===id).name=name;
+}
+function deptDialog(rename=false){showDialog(rename?'교과군 시트 이름 변경':'교과군 시트 추가',`<label class="field">교과군명<input name="name" value="${rename?e(dept().name):''}" placeholder="예: 기술·가정, 교양" maxlength="30" required></label><p>학교의 교과 업무 분장에 맞게 시트 이름을 지정합니다.</p>`,f=>{const name=String(f.get('name')).trim();let created;if(mutate(rename?'교과군 이름 변경':`${name} 시트 추가`,s=>{if(rename)renameDepartment(s,dept().id,name);else{checkDepartmentName(s,name);created=C.uid('d');s.departments.push({id:created,name,status:'draft',sourceTotal:null,note:''});C.addTeacher(s,created);}})){dialog.close();if(created){ui.deptId=created;ui.catalogGroup=R.suggestedGroup(name);cloud.context=null;}ui.view='sheet';render();}},rename?'이름 변경':'시트 추가');}
+function assertCanDeleteDepartment(id){
+  const error=departmentEditError(id);
+  if(error)throw Error(error);
+  if(state.departments.length===1)throw Error('마지막 교과군은 삭제할 수 없습니다.');
+  if(cloud.globalDirty)throw Error('학교 설정을 먼저 저장하세요.');
+}
+function deleteDepartmentDialog(){
+  const {id,name}=dept();
+  assertCanDeleteDepartment(id);
+  const m=C.metrics(state,id),revision=cloud.revisions[id];
+  showDialog('교과군 삭제',`<p><strong>${e(name)}</strong> 교과군을 삭제할까요?</p>
+    <p>과목 ${m.courseCount}개 · 교사 ${m.teacherCount}명 · 배정 시수 ${m.confirmed+m.pending+m.unmatched}시간</p>
+    ${cloud.dirty.has(id)?'<p>이 교과군의 저장 전 입력도 함께 삭제됩니다.</p>':''}`,async(_,form)=>{
+    assertCanDeleteDepartment(id);
+    const index=state.departments.findIndex(d=>d.id===id),departments=state.departments.filter(d=>d.id!==id);
+    const parts=departments.filter(d=>cloud.loaded.has(d.id)).map(d=>S.departmentPart(state,d.id));
+    const global={...S.globalPart(state),departmentIds:departments.map(d=>d.id)};
+    const next=C.assertState(stateFromParts(global,departments,parts,state.history));
+    const keepOpen=event=>event.preventDefault();
+    const controls=[...form.elements];
+    dialog.addEventListener('cancel',keepOpen);
+    for(const control of controls)control.disabled=true;
+    const priorMode=ui.mode;cloud.saving=true;paintSaving();
+    try{await saveGlobal(next,{[id]:revision});}
+    finally{
+      cloud.saving=false;paintSaving();
+      for(const control of controls)control.disabled=false;
+      dialog.removeEventListener('cancel',keepOpen);
+      if(ui.mode!==priorMode)render();
+    }
+    delete cloud.revisions[id];delete cloud.base[id];cloud.loaded.delete(id);
+    const neighbor=departments[Math.min(index,departments.length-1)].id;
+    dialog.close();
+    await selectDept(neighbor);
+    departmentTab(ui.deptId)?.focus();
+    toast(name+' 교과군을 삭제했습니다.');
+  },'삭제');
+  dialog.querySelector('.dialog-footer').insertAdjacentHTML('afterbegin',btn('close-dialog','취소'));
+  dialog.querySelector('.dialog-footer [data-action=close-dialog]').focus();
+}
 function openCatalogItem(s,item,grade){if(C.coursesOf(s,dept().id).some(c=>c.grade===grade&&R.normalize(c.name)===R.normalize(item.name)))throw new Error(`${grade}학년에 이미 개설된 과목입니다: ${item.name}`);const c=C.addCourse(s,{deptId:dept().id,name:item.name,grade,baseHours:3});Object.assign(c,{catalogId:item.id,officialGroupId:item.groupId,category:item.category,curriculum:item.curriculum});}
 function customDialog(){showDialog('학교 과목 직접 추가',`<div class="form-grid"><label class="field full">과목명<input name="name" maxlength="80" required placeholder="과목명 입력"></label><label class="field">분류 교과(군)<select name="groupId">${groupOptions(ui.catalogGroup)}<option value="school" ${ui.catalogGroup==='all'?'selected':''}>학교 추가·기타</option></select></label><label class="field">과목 유형<select name="category"><option>학교추가</option>${R.categories.map(c=>`<option>${c}</option>`).join('')}</select></label><label class="field">바로 개설할 학년<select name="grade">${[1,2,3].map(g=>`<option value="${g}" ${g===ui.grade?'selected':''}>${g}학년</option>`).join('')}</select></label></div><p>직접 추가 과목은 ‘학교 추가’로 구분합니다. 현재 ${e(dept().name)} 시트에 개설합니다.</p>`,f=>{const name=String(f.get('name')).trim(),groupId=String(f.get('groupId')),category=String(f.get('category')),grade=f.get('grade');if(!name)throw new Error('과목명을 입력하세요.');if(items().some(c=>R.normalize(c.name)===R.normalize(name)))throw new Error('이미 과목 목록에 있습니다. 목록에서 선택하세요.');if(mutate(`${name} 학교 과목 추가`,s=>{s.customCatalog??=[];const item={id:C.uid('custom'),name,groupId,category,official:false,curriculum:'학교 추가'};s.customCatalog.push(item);if(grade)openCatalogItem(s,item,Number(grade));})){dialog.close();ui.catalogGroup=groupId;ui.view='sheet';render();toast('학교 과목을 추가했습니다.');}},'과목 추가');}
 function groupDialog(courseId,parent){
@@ -443,12 +672,18 @@ function focusCell(selector,{select=true,scroll=false}={}){
   return x;
 }
 document.addEventListener('click',async event=>{
-  const b=event.target.closest('button');if(!b)return;if(b.dataset.view){if(!cloud.loading&&!cloud.saving)route(b.dataset.view);return;}if(b.dataset.sheet){ui.view='sheet';await selectDept(b.dataset.sheet);return;}const id=b.dataset.id;if(cloud.loading||cloud.saving){toast('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.',true);return;}if(['backup','restore','csv','timetable-transfer','timetable-sync','hours-import','server-hours','reset-data'].includes(b.dataset.action)&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}
+  const b=event.target.closest('button');if(!b)return;if(b.dataset.view){if(!cloud.loading&&!cloud.saving)route(b.dataset.view);return;}
+  if(b.dataset.sheet){
+    if(!canLeaveSchoolSettings())return;
+    if(event.detail<2){ui.view='sheet';departmentTabSelection=selectDept(b.dataset.sheet);await departmentTabSelection;}
+    return;
+  }
+  const id=b.dataset.id;if(cloud.loading||cloud.saving){toast('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.',true);return;}if(['backup','restore','csv','timetable-transfer','timetable-sync','hours-import','server-hours','reset-data'].includes(b.dataset.action)&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}
   const actions={
     'server-hours':()=>openServerHours(),'performance':showPerformance,'reset-data':resetDialog,'print-current':printCurrentForm,
     'hours-import':()=>{requireImportAdmin();document.querySelector('#hours-import-file').value='';document.querySelector('#hours-import-file').click();},
 
-    'new-dept':()=>deptDialog(),'rename-dept':()=>deptDialog(true),'new-custom':customDialog,
+    'new-dept':()=>deptDialog(),'rename-dept':()=>deptDialog(true),'delete-dept':deleteDepartmentDialog,'new-custom':customDialog,
     'new-teacher':()=>{let tid;if(mutate('빈 교사 행 추가',s=>{tid=C.addTeacher(s,dept().id).id;}))focusCell(`[data-edit=teacher-name][data-id="${tid}"]`);},
     'new-teacher-subject':()=>mutate('교사 담당 과목 행 추가',s=>C.addTeacherRow(s,id)),
     'delete-teacher':()=>confirmDialog('교사 행 삭제','배정된 시수가 없는 교사 행만 삭제할 수 있습니다.',()=>mutate('교사 행 삭제',s=>{C.assertDraft(s,dept().id);if(C.teacherHours(s,id))throw new Error('배정된 시수를 먼저 해제하세요.');s.teachers=s.teachers.filter(t=>t.id!==id);}), '삭제'),
@@ -707,8 +942,10 @@ document.querySelector('#hours-import-file').addEventListener('change',async eve
 
 
 window.setCoursePlatformTerm=setPlatformTerm;
-window.hasUnsavedCourseChanges=()=>cloud.dirty.size>0||cloud.globalDirty||cloud.saving;
-window.addEventListener('beforeunload',event=>{if(cloud.dirty.size||cloud.globalDirty){event.preventDefault();event.returnValue='';}});
+window.getCourseAllocationTerm=()=>cloud.ready?allocationTerm():null;
+const hasUnsavedCourseEdits=()=>cloud.dirty.size>0||cloud.globalDirty||schoolFormEdited()||Boolean(departmentRename&&departmentRename.input.value!==departmentRename.input.defaultValue);
+window.hasUnsavedCourseChanges=()=>hasUnsavedCourseEdits()||cloud.saving;
+window.addEventListener('beforeunload',event=>{if(hasUnsavedCourseEdits()){event.preventDefault();event.returnValue='';}});
 function emptyPart(department){return {department:{...department,sourceTotal:null,note:''},teachers:[],courses:[],groups:[],assignments:[],unmapped:[]};}
 function stateFromParts(global,departments,parts,history=[]){
   const byId=new Map(parts.map(p=>[p.department.id,p]));
@@ -728,7 +965,7 @@ function adopt(result){
   cloud.globalRevision=result.globalRevision;cloud.revisions={...result.revisions};cloud.globalBase=C.clone(S.globalPart(state));cloud.dirty.clear();cloud.globalDirty=false;cloud.ready=true;
 }
 function mergeWorkspace(result){
-  if(result.admin===false&&cloud.admin){cloud.admin=false;ui.mode='input';}
+  if(result.admin===false&&cloud.admin){cloud.admin=false;ui.mode='input';ui.view='sheet';}
   if(result.activeTerm!==undefined)cloud.activeTerm=result.activeTerm;
   if(!result.partial){
     result={...result,partial:true,global:S.globalPart(result.state),departments:result.state.departments,parts:result.state.departments.map(d=>S.departmentPart(result.state,d.id))};
@@ -784,11 +1021,12 @@ function markDirty(ids=null,includeGlobal=true){
     if(S.same(S.departmentPart(state,id),cloud.base[id]))cloud.dirty.delete(id);else cloud.dirty.add(id);
   }
 }
-async function saveGlobal(){
-  if(!cloud.globalDirty)return;
+async function saveGlobal(next=state,deletedRevisions){
+  if(!cloud.globalDirty&&!deletedRevisions)return;
   if(!cloud.admin)throw new Error('관리자 모드에서 학교 설정을 저장하세요.');
-  const g=C.clone(S.globalPart(state)),added=g.departmentIds.filter(id=>!cloud.globalBase.departmentIds.includes(id)).map(id=>C.clone(S.departmentPart(state,id)));
-  const r=await api('/global','PUT',{revision:cloud.globalRevision,global:g,newSheets:added});
+  const g=C.clone(S.globalPart(next)),added=g.departmentIds.filter(id=>!cloud.globalBase.departmentIds.includes(id)).map(id=>C.clone(S.departmentPart(next,id)));
+  const r=await api('/global','PUT',{revision:cloud.globalRevision,global:g,newSheets:added,...(deletedRevisions?{deletedRevisions}:{})});
+  state=next;
   cloud.globalRevision=r.globalRevision;cloud.globalBase=g;Object.assign(cloud.revisions,r.newRevisions);
   for(const p of added){cloud.base[p.department.id]=p;cloud.loaded.add(p.department.id);}markDirty(null,true);
 }
@@ -810,7 +1048,7 @@ function prepareSave(){
 async function saveSheet(id){
   if(cloud.saving||cloud.loading||!cloud.loaded.has(id)||!prepareSave())return;
   if(!cloud.globalDirty&&!cloud.dirty.has(id)){toast('저장되었습니다.');return;}
-  const priorRoot=app.firstElementChild,priorMode=ui.mode;cloud.saving=true;paintSaving();
+  const priorMain=app.querySelector('#main'),priorMode=ui.mode;cloud.saving=true;paintSaving();
   try{
     await saveGlobal();
     if(cloud.dirty.has(id)){
@@ -818,15 +1056,15 @@ async function saveSheet(id){
       const r=await api('/sheets/'+encodeURIComponent(id),'PUT',{part:p,revision:cloud.revisions[id],globalRevision:cloud.globalRevision,operationId:C.uid('save')});
       cloud.revisions[id]=r.revision;cloud.base[id]=p;markDirty([id],false);toast(p.department.name+' 저장 완료');
     }else toast('저장되었습니다.');
-  }catch(err){if(err.status===403){cloud.admin=false;ui.mode='input';ui.view='sheet';}toast(err.message,true);}
-  finally{cloud.saving=false;paintSaving();if(app.firstElementChild!==priorRoot||ui.mode!==priorMode)render();}
+  }catch(err){toast(err.message,true);}
+  finally{cloud.saving=false;paintSaving();if(app.querySelector('#main')!==priorMain||ui.mode!==priorMode)render();}
 }
 async function saveGlobalOnly(){
   if(cloud.saving||cloud.loading)return;
   if(!cloud.globalDirty){toast('학교 설정 저장 완료');return;}
-  const priorRoot=app.firstElementChild,priorMode=ui.mode;cloud.saving=true;paintSaving();
-  try{await saveGlobal();toast('학교 설정 저장 완료');}catch(err){if(err.status===403){cloud.admin=false;ui.mode='input';ui.view='sheet';}toast(err.message,true);}
-  finally{cloud.saving=false;paintSaving();if(app.firstElementChild!==priorRoot||ui.mode!==priorMode)render();}
+  const priorMain=app.querySelector('#main'),priorMode=ui.mode;cloud.saving=true;paintSaving();
+  try{await saveGlobal();toast('학교 설정 저장 완료');}catch(err){toast(err.message,true);}
+  finally{cloud.saving=false;paintSaving();if(app.querySelector('#main')!==priorMain||ui.mode!==priorMode)render();}
 }
 
 function refreshServer(){
@@ -837,7 +1075,20 @@ function refreshServer(){
 
 await initialize();
 
-async function api(path,method='GET',data){try{return await request(path,method,data);}catch(err){if(err.code==='admin_required'){cloud.admin=false;ui.mode='input';ui.view='sheet';if(cloud.ready){if(!cloud.saving)render();toast(err.message,true);}}throw err;}}
+async function api(path,method='GET',data){
+  try{return await request(path,method,data);}
+  catch(err){
+    if(cloud.admin&&err.code==='admin_required'){
+      let lostAdmin=!path.startsWith('/sheets/');
+      if(!lostAdmin){
+        const result=await request('/workspace','GET',{departmentId:dept().id}).catch(()=>null);
+        lostAdmin=result?.admin===false;
+      }
+      if(lostAdmin){cloud.admin=false;ui.mode='input';ui.view='sheet';if(cloud.ready&&!cloud.saving)render();}
+    }
+    throw err;
+  }
+}
 
 
 

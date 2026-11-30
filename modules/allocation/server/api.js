@@ -70,13 +70,26 @@ async function saveSheet(s,id,data,session,now) {
 }
 async function saveGlobal(s,data,session,now) {
   requireAdmin(session);revision(data.revision);operationId(data.operationId);
-  const hash=await digest(JSON.stringify({global:data.global,newSheets:data.newSheets,revision:data.revision}));
+  const {deletedRevisions}=data;
+  const hash=await digest(JSON.stringify({global:data.global,newSheets:data.newSheets,revision:data.revision,deletedRevisions}));
   const prior=await priorOperation(s,data.operationId,'global',null,hash);if(prior)return prior;
   const [globals,rows]=await s.batch([['SELECT * FROM ca_workspace WHERE id=1'],['SELECT * FROM ca_sheets']]);
   if(globals[0].revision!==data.revision){const done=await priorOperation(s,data.operationId,'global',null,hash);if(done)return done;fail(409,'global_conflict','학교 설정이 변경되었습니다. 최신 내용을 확인하세요.');}
   const oldGlobal=JSON.parse(globals[0].payload),parts=new Map(rows.map(r=>[r.id,JSON.parse(r.payload)]));
   if(data.global?.school&&termOf(data.global)!==termOf(oldGlobal))fail(409,'term_mismatch','학기 전환을 먼저 실행하세요.');
   if(!data.global||!Array.isArray(data.global.departmentIds)||!Array.isArray(data.newSheets))fail(400,'invalid_global','학교 설정 형식을 확인하세요.');
+  const removed=oldGlobal.departmentIds.filter(id=>!data.global.departmentIds.includes(id));
+  const sheetRevisions=Object.fromEntries(rows.map(r=>[r.id,r.revision]));
+  if(deletedRevisions!==undefined){
+    if(!deletedRevisions||typeof deletedRevisions!=='object'||Array.isArray(deletedRevisions)||
+      Object.keys(deletedRevisions).length!==removed.length||removed.some(id=>!Object.hasOwn(deletedRevisions,id)))
+      fail(400,'invalid_revision','삭제할 교과군의 저장 버전을 확인하세요.');
+    for(const id of removed){
+      const expected=revision(deletedRevisions[id]);
+      if(sheetRevisions[id]!==expected)fail(409,'sheet_conflict','다른 사용자가 이 교과군을 저장했습니다. 최신 내용을 확인하세요.');
+      sheetRevisions[id]=expected;
+    }
+  }
   const added=data.newSheets;
   if(new Set(added.map(p=>p?.department?.id)).size!==added.length || added.some(p=>!p?.department?.id || parts.has(p.department.id) || !data.global.departmentIds.includes(p.department.id)))
     fail(400,'invalid_global','새 교과군 목록을 확인하세요.');
@@ -87,13 +100,13 @@ async function saveGlobal(s,data,session,now) {
   validateGlobal(data.global,ordered);
   if(!S.same(oldGlobal.school,data.global.school) && rows.some(r=>JSON.parse(r.payload).department.status!=='draft'))
     fail(400,'sheet_locked','제출·확정된 배당표의 입력을 다시 연 후 학교 설정을 수정하세요.');
-  for(const id of oldGlobal.departmentIds.filter(id=>!data.global.departmentIds.includes(id)))
+  for(const id of removed)
     if(parts.get(id).department.status!=='draft')fail(400,'sheet_locked','제출·확정된 교과군을 삭제할 수 없습니다.');
   const result={globalRevision:data.revision+1,newRevisions:Object.fromEntries(added.map(p=>[p.department.id,1]))};
   const addedRows=await Promise.all(added.map(async part=>({part,identityHash:await digest(S.identityKey(part))})));
   const id=randomToken();
   try{await s.batch([
-    guard(id,session,now,data.revision,JSON.stringify(Object.fromEntries(rows.map(r=>[r.id,r.revision])))),
+    guard(id,session,now,data.revision,JSON.stringify(sheetRevisions)),
     ['UPDATE ca_workspace SET payload=?,revision=revision+1 WHERE id=1',boundedJson(data.global,'학교 설정')],
     ['INSERT INTO ca_sheets(id,payload,revision,updated_at,identity_hash) SELECT json_extract(value,\'$.part.department.id\'),json_extract(value,\'$.part\'),1,?,json_extract(value,\'$.identityHash\') FROM json_each(?)',now,boundedJson(addedRows,'새 교과군 자료')],
     ['DELETE FROM ca_sheets WHERE id NOT IN (SELECT value FROM json_each(?))',JSON.stringify(data.global.departmentIds)],

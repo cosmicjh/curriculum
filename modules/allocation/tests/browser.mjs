@@ -18,7 +18,7 @@ try{
   const url=await h.listen();
   const configureRoutes=context=>context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:process.platform==='win32'?{channel:'msedge'}:{})});
-  const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();
+  const context=await browser.newContext({hasTouch:true,viewport:{width:1440,height:1000}}),page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
   await configureRoutes(context);
   let frame;
@@ -49,6 +49,16 @@ try{
     await otherContext.close();
   });
   await step('교과군 전환 및 저장본 재조회',async()=>{await frame.locator('[data-sheet=d2]').click();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();await frame.locator('[data-sheet=d1]').click();assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상브라우저교사');await page.reload();await clickMenu(page,page.locator('#sidebar [data-tab=hours]'));frame=await workbook(page);assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상브라우저교사');});
+  await step('입력 모드의 + 과목은 저장·교과군 전환 뒤에도 표시되고 관리자 탭 편집은 잠긴다',async()=>{
+    await button('new-teacher-subject').click();await save();
+    const otherTab=frame.locator('[data-sheet=d2]');
+    await otherTab.dblclick();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
+    await otherTab.press('Alt+ArrowLeft');await otherTab.press('F2');
+    assert.deepEqual(await frame.locator('[data-sheet]').evaluateAll(tabs=>tabs.map(t=>t.dataset.sheet)),['d1','d2']);
+    assert.equal(await frame.locator('.department-name-input,[data-department-edit]').count(),0);
+    assert.equal(await button('delete-dept').count(),0);assert(await button('new-teacher-subject').isVisible());
+    await frame.locator('[data-sheet=d1]').click();
+  });
   await step('저장 응답 유실 후 같은 작업 ID로 안전하게 재시도',async()=>{
     const before=await revision();
     let firstId;let finish;const failed=new Promise(resolve=>finish=resolve);
@@ -92,6 +102,248 @@ try{
     await frame.locator('[data-view=settings]').click();await checkUi(page,'settings',artifactDirectory,frame);await frame.locator('#school-form [name=name]').fill('가상시험학교');await frame.locator('#school-form button[type=submit]').click();await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장됨');
     await button('performance').click();assert.match(await frame.locator('#dialog').innerText(),/클라이언트/);await frame.locator('[data-perf=close]').click();
     await page.screenshot({path:artifactDirectory+'/02-settings.png',fullPage:true});
+  });
+  const tab=id=>frame.locator(`[data-sheet="${id}"]`);
+  const order=()=>frame.locator('[data-sheet]').evaluateAll(tabs=>tabs.map(t=>t.dataset.sheet));
+  const view=name=>frame.locator('[data-view="'+name+'"]');
+  const selected=()=>frame.locator('[data-sheet][aria-selected=true]').getAttribute('data-sheet');
+  const pending=()=>frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장 전');
+  const saved=()=>frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장됨');
+  const writeFor=(path,response)=>response.url().endsWith('/api/courseWorkspace')&&response.request().postDataJSON()?.method==='PUT'&&response.request().postDataJSON()?.path===path;
+  const saveDepartment=async(id,status=200)=>{
+    const response=page.waitForResponse(r=>writeFor('/sheets/'+id,r));
+    await button('save-sheet').click();
+    const result=await response;assert.equal(result.status(),status);
+    await frame.waitForFunction(()=>!document.querySelector('[data-action=save-sheet]').disabled);
+    if(status===200)await saved();
+    return result.json();
+  };
+  const addCourse=async name=>{
+    const picker=frame.locator('[data-control=new-course]');
+    await picker.focus();await picker.selectOption({label:name});await button('add-course').click();
+  };
+  const checkAdminCourseTools=async()=>{
+    await button('new-custom').waitFor();assert.equal(await button('add-course').count(),1);
+    assert.equal(await view('settings').count(),1);
+  };
+  const third=(await order()).at(-1);
+  await step('과목 개설과 직접 추가를 저장한 뒤 다른 교과군에 관리자 도구가 표시된다',async()=>{
+    await tab(third).click();await addCourse('공통국어1');await saveDepartment(third);
+    await tab('d1').click();await checkAdminCourseTools();
+    await tab(third).click();await button('new-custom').click();
+    await frame.locator('#dialog [name=name]').fill('가상직접추가');await submit('과목 추가');
+    await saveDepartment(third);await tab('d1').click();await checkAdminCourseTools();
+  });
+  await step('실제 sheet_locked 403에도 관리자 도구와 로컬 과목 입력이 유지된다',async()=>{
+    await tab('d2').click();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
+    await view('validation').click();await button('submit').click();await submit('제출');await saveDepartment('d2');
+    await button('reopen').click();await view('sheet').click();await addCourse('공통국어1');
+    const newCourse=frame.locator('.plan-row').last(),courseId=await newCourse.getAttribute('data-course');
+    await newCourse.locator('[data-action=configure-group]').first().click();await submit('적용');
+    await button('new-teacher-subject').click();await frame.locator('[data-edit=teacher-course]').last().selectOption(courseId);
+    const allocation=frame.locator('[data-edit=allocation]').last();
+    await allocation.fill('3');await allocation.press('Tab');
+    await view('validation').click();await button('submit').click();await submit('제출');
+    assert.equal((await saveDepartment('d2',403)).code,'sheet_locked');
+    await tab('d1').click();await checkAdminCourseTools();await tab('d2').click();
+    assert.equal(await frame.locator('.plan-row[data-course="'+courseId+'"]').count(),1);
+    await button('refresh').click();await submit('확인');await saved();
+  });
+  await step('제출된 교과군은 이름 변경·순서 이동·삭제가 잠긴다',async()=>{
+    const before=await order();
+    await tab('d2').dblclick();await tab('d2').press('F2');await tab('d2').press('Alt+ArrowRight');
+    assert.equal(await frame.locator('.department-name-input').count(),0);assert.deepEqual(await order(),before);
+    assert(await button('delete-dept').isDisabled());assert(await button('rename-dept').isDisabled());
+    await view('validation').click();await button('reopen').click();await saveDepartment('d2');
+    await view('sheet').click();
+  });
+  const drag=async(from,to,cancel)=>{
+    const start=await tab(from).boundingBox(),end=await tab(to).boundingBox();
+    await page.mouse.move(start.x+start.width/2,start.y+start.height/2);await page.mouse.down();
+    await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:8});
+    await tab(to).and(frame.locator('[data-department-drop]')).waitFor();
+    if(cancel==='Escape')await page.keyboard.press('Escape');
+    if(cancel==='pointercancel')await tab(from).dispatchEvent('pointercancel',{pointerId:1});
+    await page.mouse.up();
+  };
+  await step('교과군 포인터 순서 이동·취소와 Alt 이동이 저장 후 유지된다',async()=>{
+    assert.deepEqual(await order(),['d1','d2',third]);
+    await tab('d1').click();await tab('d1').and(frame.locator('[aria-selected=true]')).waitFor();
+    assert.deepEqual(await order(),['d1','d2',third]);
+    await drag('d1','d2','Escape');assert.deepEqual(await order(),['d1','d2',third]);assert.equal(await selected(),'d1');
+    await drag('d2','d1','pointercancel');assert.deepEqual(await order(),['d1','d2',third]);
+    await drag('d1','d2');assert.deepEqual(await order(),['d2','d1',third]);assert.equal(await selected(),'d1');
+    await tab(third).press('Alt+ArrowLeft');assert.deepEqual(await order(),['d2',third,'d1']);
+    await tab(third).press('Alt+ArrowRight');assert.deepEqual(await order(),['d2','d1',third]);
+    assert(await tab(third).evaluate(el=>el===document.activeElement));await pending();
+    const response=page.waitForResponse(r=>writeFor('/global',r));await button('save-sheet').click();
+    assert.equal((await response).status(),200);await saved();
+    await button('refresh').click();await saved();assert.deepEqual(await order(),['d2','d1',third]);
+    await page.setViewportSize({width:390,height:844});
+    const start=await tab('d2').boundingBox(),end=await tab('d1').boundingBox();
+    const cdp=await context.newCDPSession(page);
+    const point=box=>({x:box.x+box.width/2,y:box.y+box.height/2});
+    try{
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point(start)]});
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[point(end)]});
+      await tab('d1').and(frame.locator('[data-department-drop=after]')).waitFor();
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      await frame.locator('[data-sheet]').first().and(tab('d1')).waitFor();
+      assert.deepEqual(await order(),['d1','d2',third]);
+    }finally{await cdp.detach();await page.setViewportSize({width:1440,height:1000});}
+    await tab('d2').press('Alt+ArrowLeft');await saved();assert.deepEqual(await order(),['d2','d1',third]);
+  });
+  await step('교과군 이름을 더블클릭·F2·초점 이동으로 편집하고 잘못된 이름은 거부한다',async()=>{
+    const name=frame.locator('.department-name-input'),title=frame.locator('.sheet-title-line h1');
+    await tab('d2').dblclick();await name.waitFor();await name.fill('가상취소명');
+    assert(await frame.evaluate(()=>window.hasUnsavedCourseChanges()));await name.press('Escape');
+    assert.equal(await frame.evaluate(()=>window.hasUnsavedCourseChanges()),false);
+    assert.equal(await tab('d2').innerText(),'가상수학');assert(await tab('d2').evaluate(el=>el===document.activeElement));
+    await tab('d2').dblclick();await name.fill('가상인라인수학');await name.press('Enter');
+    assert.equal(await title.innerText(),'가상인라인수학');
+    await tab('d2').press('F2');await name.fill('가상국어');await name.press('Enter');
+    assert.match(await frame.locator('#toast').innerText(),/같은 이름/);
+    await tab('d2').press('F2');await name.fill('  ');await name.press('Enter');
+    assert.match(await frame.locator('#toast').innerText(),/교과군명을 입력/);
+    await tab('d2').press('F2');await name.fill('가상변경수학');await name.press('Enter');
+    assert.equal(await title.innerText(),'가상변경수학');await pending();await saveDepartment('d2');
+    await tab('d2').press('F2');await name.fill('가상최종수학');
+    await button('save-sheet').click();await saved();
+    await button('refresh').click();await saved();assert.equal(await tab('d2').innerText(),'가상최종수학');
+    await checkUi(page,'department-tabs',artifactDirectory,frame);
+  });
+  await step('미저장 학교명은 상단 메뉴와 하단 탭 이동을 막고 교과군 삭제를 열 수 없다',async()=>{
+    await view('settings').click();
+    const school=frame.locator('#school-form [name=name]'),originalSchool=await school.inputValue();
+    await school.fill('가상미저장학교');const originalOrder=await order();
+    await view('sheet').click();await view('validation').click();
+    assert.equal(await view('settings').getAttribute('aria-current'),'page');
+    assert.match(await frame.locator('#toast').innerText(),/학교 설정을 먼저 저장/);
+    assert.equal(await school.inputValue(),'가상미저장학교');
+    assert.equal(await button('delete-dept').count(),0);assert.equal(await frame.locator('#dialog[open]').count(),0);
+    await tab(third).press('Alt+ArrowLeft');await tab(third).click();
+    assert.equal(await school.inputValue(),'가상미저장학교');assert.deepEqual(await order(),originalOrder);
+    await school.fill(originalSchool);
+  });
+  await step('교과군 삭제 요약·취소·저장 및 다른 교과군 미저장 입력을 보존한다',async()=>{
+    await tab('d1').click();await tab('d1').and(frame.locator('[aria-selected=true]')).waitFor();
+    const name=frame.locator('[data-edit=teacher-name]').first();
+    await name.fill('가상다른교과미저장');await name.press('Tab');await pending();
+    await tab(third).click();await tab(third).and(frame.locator('[aria-selected=true]')).waitFor();
+    await tab(third).press('Alt+ArrowLeft');await button('delete-dept').click();
+    assert.match(await frame.locator('#toast').innerText(),/학교 설정을 먼저 저장/);
+    await tab(third).press('Alt+ArrowRight');
+    await name.fill('가상삭제대상미저장');await name.press('Tab');
+    await button('delete-dept').click();
+    const summary=frame.locator('#dialog');
+    assert.match(await summary.innerText(),/가상시험교과/);
+    assert.match(await summary.innerText(),/과목 2개 · 교사 1명 · 배정 시수 0시간/);
+    assert.match(await summary.innerText(),/저장 전 입력도 함께 삭제/);
+    await checkUi(page,'department-delete',artifactDirectory,frame);
+    await summary.getByRole('button',{name:'취소',exact:true}).click();
+    assert.equal(await name.inputValue(),'가상삭제대상미저장');assert.ok((await order()).includes(third));
+    let requests=0;const started=Promise.withResolvers(),release=Promise.withResolvers();
+    const gate=async route=>{
+      if(route.request().postDataJSON()?.path!=='/global')return route.fallback();
+      requests++;started.resolve();await release.promise;return route.continue();
+    };
+    await page.route('**/api/courseWorkspace',gate);
+    try{
+      await button('delete-dept').click();const response=page.waitForResponse(r=>writeFor('/global',r));
+      await submit('삭제');await started.promise;
+      assert(await button('delete-dept').isDisabled());
+      assert(await summary.getByRole('button',{name:'취소',exact:true}).isDisabled());
+      await page.keyboard.press('Escape');assert(await summary.isVisible());
+      release.resolve();assert.equal((await response).status(),200);
+      await tab(third).waitFor({state:'detached'});assert.equal(requests,1);
+    }finally{release.resolve();await page.unroute('**/api/courseWorkspace',gate);}
+    assert.equal(await selected(),'d1');assert.equal(await name.inputValue(),'가상다른교과미저장');
+    assert.equal((await h.api('/workspace?departmentId='+third,'GET',undefined,await h.login(true))).status,404);
+    await saveDepartment('d1');await button('refresh').click();await saved();assert.deepEqual(await order(),['d2','d1']);
+  });
+  await step('다른 관리자가 수정한 교과군 삭제는 409로 거부되고 마지막 교과군은 잠긴다',async()=>{
+    const started=Promise.withResolvers(),release=Promise.withResolvers();
+    const gate=async route=>{
+      const {path,method,data}=route.request().postDataJSON();
+      if(path!=='/workspace'||method!=='GET'||data.departmentId!=='d2')return route.fallback();
+      started.resolve();await release.promise;return route.continue();
+    };
+    await page.route('**/api/courseWorkspace',gate);
+    try{
+      await tab('d2').click();await started.promise;assert(await button('delete-dept').isDisabled());
+      release.resolve();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
+    }
+    finally{release.resolve();await page.unroute('**/api/courseWorkspace',gate);}
+    const admin=await h.login(true),current=(await h.api('/workspace?departmentId=d2','GET',undefined,admin)).data;
+    const part=current.parts[0];part.teachers[0].name='가상다른관리자수정';
+    assert.equal((await h.api('/sheets/d2','PUT',{part,revision:current.revisions.d2,globalRevision:current.globalRevision,operationId:'browser-concurrent-deletion'},admin)).status,200);
+    await button('delete-dept').click();
+    assert.match(await frame.locator('#dialog').innerText(),/과목 1개 · 교사 1명 · 배정 시수 3시간/);
+    const response=page.waitForResponse(r=>writeFor('/global',r));await submit('삭제');
+    assert.equal((await response).status(),409);
+    await frame.getByText('다른 사용자가 이 교과군을 저장했습니다. 최신 내용을 확인하세요.',{exact:true}).waitFor();
+    assert.deepEqual(await order(),['d2','d1']);assert.equal(await selected(),'d2');
+    const name=frame.locator('[data-edit=teacher-name]').first();
+    assert.notEqual(await name.inputValue(),'가상다른관리자수정');
+    await frame.locator('#dialog').getByRole('button',{name:'취소',exact:true}).click();
+    await button('refresh').click();await saved();assert.equal(await name.inputValue(),'가상다른관리자수정');
+    await button('delete-dept').click();const deleted=page.waitForResponse(r=>writeFor('/global',r));
+    await frame.locator('#dialog button[type=submit]').press('Enter');
+    assert.equal((await deleted).status(),200);await tab('d2').waitFor({state:'detached'});
+    await frame.locator('[data-edit=teacher-name][data-id=teacher-d1]').waitFor();
+    assert(await button('delete-dept').isDisabled());
+  });
+  await step('다른 메뉴의 401이 먼저 와도 시수배당 초안과 복원 알림을 되살리고 다시 저장한다',async()=>{
+    const pane=page.locator('#course-pane iframe');
+    await pane.evaluate(el=>{window.courseFrameBeforeAuth=el;});
+    const sameFrame=()=>page.evaluate(()=>document.querySelector('#course-pane iframe')===window.courseFrameBeforeAuth);
+    const name=frame.locator('[data-edit=teacher-name][data-id=teacher-d1]'),draft='가상공통401보존';
+    await name.fill(draft);await name.press('Tab');await pending();
+    await h.sql("DELETE FROM sessions WHERE role='admin'");
+    const writeSeen=Promise.withResolvers(),releaseWrite=Promise.withResolvers();
+    const gate=async route=>{
+      if(!sheetSave(route.request()))return route.fallback();
+      try{
+        const response=await route.fetch();
+        writeSeen.resolve(response.status());await releaseWrite.promise;
+        await route.fulfill({response});
+      }catch(error){writeSeen.reject(error);throw error;}
+    };
+    await page.route('**/api/courseWorkspace',gate);
+    try{
+      await button('save-sheet').click();assert.equal(await writeSeen.promise,401);
+      const settings401=page.waitForResponse(r=>r.url().endsWith('/api/adminSettings')&&r.status()===401);
+      await clickMenu(page,page.locator('#sidebar [data-tab=settings]'));
+      assert.equal((await (await settings401).json()).code,'AUTH_REQUIRED');
+      await page.locator('#password').waitFor();
+      assert(await sameFrame());assert(await pane.isHidden());
+      assert(await page.evaluate(()=>sessionStorage.getItem('timetable.admin')===null));
+
+      await page.locator('#password').fill('1234');await page.getByRole('button',{name:'로그인',exact:true}).click();
+      await pane.waitFor();assert(await sameFrame());assert.equal(await name.inputValue(),draft);
+      await page.getByText('이전 세션의 미저장 입력을 복원했습니다',{exact:true}).waitFor();
+      const delayed401=page.waitForResponse(r=>sheetSave(r.request())&&r.status()===401);
+      releaseWrite.resolve();
+      assert.equal((await (await delayed401).json()).code,'AUTH_REQUIRED');
+      await frame.waitForFunction(()=>!document.querySelector('[data-action=save-sheet]').disabled);
+      assert(await page.locator('[data-action=logout]').isVisible());assert(await sameFrame());assert.equal(await name.inputValue(),draft);
+    }finally{releaseWrite.resolve();await page.unrouteAll({behavior:'wait'});}
+    await save();
+    assert.equal((await h.sql("SELECT json_extract(payload,'$.teachers[0].name') AS name FROM ca_sheets WHERE id='d1'")).results[0].name,draft);
+  });
+  await step('서버가 관리자 아님을 확인한 경우 입력 모드로 전환된다',async()=>{
+    const forceInputRole=route=>{
+      const args=route.request().postDataJSON();
+      return route.continue({postData:{...args,role:'teacher'}});
+    };
+    await page.route('**/api/courseWorkspace',forceInputRole);
+    try{
+      await tab('d1').press('F2');const name=frame.locator('.department-name-input');await name.fill('가상권한전환');await name.press('Enter');
+      assert.equal((await saveDepartment('d1',403)).code,'admin_required');
+      await view('settings').waitFor({state:'detached'});
+      assert.equal(await button('new-custom').count(),0);assert.equal(await button('delete-dept').count(),0);
+      assert.equal(await tab('d1').innerText(),'가상권한전환');await pending();
+    }finally{await page.unroute('**/api/courseWorkspace',forceInputRole);}
   });
   const performanceReport=await frame.evaluate(()=>window.ALLOCATION_PERFORMANCE.snapshot());
   assert.ok(performanceReport.samples.some(s=>s.action==='load'));assert.ok(performanceReport.samples.some(s=>s.action==='save'));assert.deepEqual(errors,[]);

@@ -98,7 +98,9 @@ try{
   await swap.locator('[data-action=save]').click();
   assert.equal((await h.sql('SELECT count(*) n FROM swap_reservations')).results[0].n,0);
   assert.equal((await h.sql('SELECT count(*) n FROM swap_plans')).results[0].n,0);
-  await page.reload();await idle();await login();await clickMenu(page,page.locator('[data-tab=classSwap]'));await idle();await swapIdle();
+  const loginCount=requests.filter(r=>r.action==='login').length;
+  await page.reload();await clickMenu(page,page.locator('[data-tab=classSwap]'));await idle();await swapIdle();
+  assert.equal(requests.filter(r=>r.action==='login').length,loginCount);
   await swap.locator('[data-action=nav][data-view=history]').click();
   assert.match(await swap.locator('#historyList').textContent(),/통합 검증/);await swap.locator('[data-action=openPlan]').click();
   assert.deepEqual(await rows.allTextContents(),initial.toReversed());

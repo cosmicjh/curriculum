@@ -1,6 +1,6 @@
 # 전환 구조와 기존 기능 대응
 
-현재 접속 주소는 GitHub Pages입니다. [GitHub 화면과 Workers API의 인증·출처 분리](GITHUB_PAGES_2026-11-02.md)를 함께 확인하세요. 아래 쿠키 설명은 Workers 직접 접속에 해당하고 GitHub 화면에는 탭 메모리 세션이 적용됩니다.
+현재 접속 주소는 GitHub Pages입니다. GitHub 화면과 Workers API의 인증·출처 분리는 배포 문서에 설명합니다. [GitHub 화면과 Workers API의 인증·출처 분리](GITHUB_PAGES_2026-11-02.md)
 
 ## 시수배당과 솔버
 
@@ -24,7 +24,7 @@ Code.gs 전체를 서버에서 흉내 내지 않고 저장·권한·캐시·잠�
 
 ## API 대응
 
-모든 업무 요청은 `POST /api/{action}`, JSON 본문을 사용합니다. 성공은 `{ok:true,data}`, 오류는 `{ok:false,code,error}`와 HTTP 오류 상태입니다. 응답은 `Cache-Control: no-store`입니다. Worker 자체 출처 또는 설정된 GitHub 출처의 요청만 허용합니다. Workers 직접 접속은 HttpOnly 쿠키, GitHub 화면은 메모리에만 보관하는 세션을 사용합니다.
+모든 업무 요청은 `POST /api/{action}`, JSON 본문을 사용합니다. 성공은 `{ok:true,data}`, 오류는 `{ok:false,code,error}`와 HTTP 오류 상태입니다. 응답은 `Cache-Control: no-store`입니다. Worker 자체 출처 또는 설정된 GitHub 출처의 요청만 허용합니다. Workers 직접 접속은 HttpOnly 쿠키, GitHub 화면은 Authorization 헤더의 Bearer 토큰을 사용합니다.
 
 | 기존 Code.gs action | 권한 / 새 동작 |
 | --- | --- |
@@ -80,6 +80,10 @@ Code.gs 전체를 서버에서 흉내 내지 않고 저장·권한·캐시·잠�
 
 브라우저 Web Crypto에서 공개 salt로 PBKDF2-SHA-256 100,000회를 계산하고, 서버가 PASSWORD_PEPPER로 역할·salt·계산값에 HMAC-SHA-256을 적용하여 D1의 검증값과 비교합니다. 초기 해시는 CLI에서 생성합니다. 평문 비밀번호·브라우저 계산값 자체는 DB에 보관하지 않습니다. 계산값도 비밀번호에 준하므로 HTTPS로만 전송하며 기록하지 않습니다.
 
-256비트 무작위 세션 토큰은 쿠키 `__Host-tt_teacher` / `__Host-tt_admin`에만 저장합니다. HttpOnly·Secure·SameSite=Strict·Path=/를 사용하고 DB에는 SHA-256 해시만 저장합니다. 세션 수명은 교사 6시간, 관리자 2시간입니다. sessionStorage에는 화면 표시용 `cookie` 표식·역할·만료 시각만 둡니다. 표식을 조작해도 서버 권한을 얻지 못합니다.
+Workers 직접 접속은 256비트 무작위 세션 토큰을 HttpOnly·Secure·SameSite=Strict·Path=/ 쿠키 `__Host-tt_teacher` / `__Host-tt_admin`으로 전송합니다. 이때 sessionStorage에는 화면용 `cookie` 표식·역할·만료 시각을 둡니다. DB는 두 인증 경로 모두 토큰의 SHA-256 해시를 저장합니다. 기본 세션 수명은 교사 6시간, 관리자 2시간입니다.
+
+GitHub Pages의 관리자·교사 로그인은 `{token, role, expiresAt}`을 탭 메모리와 sessionStorage에 보관합니다. 같은 탭 새로고침에서는 유효한 세션과 마지막 관리자 메뉴를 복원합니다. 로그아웃·만료·현재 세션의 `AUTH_REQUIRED` 및 해당 역할의 비밀번호 변경으로 세션을 지웁니다. 교사 ‘로그인 유지’를 선택하면 기존처럼 localStorage에 저장합니다. 같은 탭의 `cosmicjh.github.io` 스크립트는 경로와 관계없이 유효한 저장소 토큰을 읽을 수 있으므로 같은 출처의 다른 저장소 페이지에도 노출될 수 있습니다.
+
+opener 없이 독립적으로 연 탭은 탭 세션을 물려받지 않습니다. 브라우저의 탭 복제나 opener가 있는 같은 출처 새 창에서는 sessionStorage가 복사되어 로그인이 이어질 수 있습니다. 앱이 여는 새 창 링크는 `noopener`를 사용합니다.
 
 로그인 실패는 해당 브라우저의 기존 세션을 폐기합니다. 로그아웃도 서버 세션을 제거합니다. 비밀번호 변경은 대상 역할의 모든 세션을 제거하고 인증 버전을 올립니다. 새 DB 초기화만 1234/1234이며 `INSERT OR IGNORE`로 변경된 비밀번호를 덮어쓰지 않습니다. 로그인·비밀번호 재확인은 IP당 분당 10회, 학생 조회는 IP당 분당 60회입니다. 헤더·성능 로그·백업에 비밀값을 포함하지 않습니다.
