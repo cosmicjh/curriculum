@@ -23,11 +23,11 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .workbook-header .header-actions{display:flex;align-items:center;justify-content:flex-end;gap:14px;width:auto}
 .workbook-header .header-actions>.primary{font-size:12px;padding:8px 13px;white-space:nowrap}
 .header-save{font-size:12px;color:#595959;white-space:nowrap}
-.workbook-nav{flex-shrink:0;min-height:34px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 24px;border-bottom:1px solid #e6e6e6}
+.workbook-nav{flex-shrink:0;min-height:34px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;padding:0 24px;border-bottom:1px solid #e6e6e6}
 .workbook-nav nav{display:flex;align-items:center;gap:20px;min-height:34px}
 .workbook-nav nav button{padding:8px 0;font-size:12px}
 .workbook-nav nav button.active{font-weight:600;color:var(--ui-ink);text-decoration:underline}
-.file-actions{display:flex;gap:3px;align-items:center}
+.file-actions{display:flex;flex-wrap:wrap;gap:3px;align-items:center;margin-left:auto;min-width:0}
 .file-actions button{font-size:12px;padding:5px 7px;white-space:nowrap}
 .file-actions .icon{width:13px;height:13px}
 .workbook>main{padding:0;margin:0;max-width:none;min-width:0;flex:1;min-height:0}
@@ -89,11 +89,12 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .teacher-row-actions .mini{padding:1px 0;font-size:12px}
 .allocation-table .teacher-start>td{border-top:1px solid #e2e2e2}
 .allocation-table .teacher-sum{vertical-align:top;padding-top:12px;font-weight:500}
-.allocation-table .sum-cell,.allocation-table .total-head{color:#666;background:#fafafa}
-.allocation-table .inactive-cell,.allocation-table .unopened-cell{background:#fcfcfc}
-.allocation-table .pending-cell{background:#f6f6f6}
-.allocation-table .large-cell{background:#e2e2e2}
-.allocation-table .large-cell small{color:#595959}
+.allocation-table .total-head{color:#666;background:#fafafa}
+.allocation-table .sum-cell,.allocation-table :is(.plan-cell,.assignment-cell,.pending-cell,.large-cell):not(.allocation-ready){color:#555;background:#ececec}
+.allocation-table .inactive-cell,.allocation-table .unopened-cell{background:#d6d6d6}
+.allocation-table :is(.plan-cell,.assignment-cell) input,.allocation-table :is(.pending-cell,.large-cell) button{color:inherit}
+.allocation-table .large-cell{position:relative}
+.allocation-table .large-cell::after{content:"";position:absolute;inset:3px;border:1px solid #aaa;pointer-events:none}
 .allocation-table .plan-cell{position:relative}
 .cell-detail{display:none;position:absolute;right:1px;top:1px;z-index:2;width:12px;height:12px;line-height:10px;padding:0;font-size:12px}
 .plan-cell:hover .cell-detail,.plan-cell:focus-within .cell-detail,.large-cell .cell-detail{display:inline-flex;align-items:center;justify-content:center}
@@ -108,7 +109,7 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .allocation-table .new-course-row td{height:32px;background:#fafafa}
 .allocation-table .new-course-actions{text-align:left;padding:0 10px}
 .new-course-actions button{padding:5px 8px;margin-right:7px;font-size:12px}
-.allocation-table td.active-cell{position:relative;z-index:2;outline:none;box-shadow:inset 0 0 0 1px #444;background:#e7e7e7}
+.allocation-table td.active-cell{position:relative;z-index:2;outline:none;box-shadow:inset 0 0 0 2px #595959}
 .allocation-table td:focus-within:not(.active-cell){outline:none;box-shadow:inset 0 0 0 1px #aaa}
 .sheet-dock{display:flex;align-items:flex-end;gap:8px;padding-right:12px;flex-shrink:0;min-width:0;border-top:1px solid #e6e6e6;background:#fff}
 .sheet-tabs{flex:1;min-width:0;display:flex;align-items:center;gap:4px;padding:7px 20px;overflow:auto;white-space:nowrap;scrollbar-width:thin}
@@ -256,14 +257,9 @@ body.row-order-dragging,body.row-order-dragging *{cursor:grabbing!important;user
 .plan-scroll::-webkit-scrollbar,.sheet-scroll::-webkit-scrollbar{width:8px;height:8px}
 .plan-scroll::-webkit-scrollbar:horizontal{display:none;height:0}
 .plan-scroll::-webkit-scrollbar-thumb,.sheet-scroll::-webkit-scrollbar-thumb{background:#c5c5c5;border-radius:var(--ui-radius)}
-.allocation-table.teacher-table td.allocation-ready{background:#f5f5f5}
-.allocation-table.teacher-table td.large-cell.allocation-ready{background:#e9e9e9}
-.allocation-table .active-context-label{background:#ececec;color:#383838;box-shadow:inset 0 0 0 1px #bfbfbf}
-.allocation-table th.active-context-section{background:#e7e7e7;color:#383838;font-weight:600}
-.allocation-table td.active-plan-cell{background:#ededed;box-shadow:inset 0 0 0 1px #b4b4b4}
-.allocation-table td.active-cell,.allocation-table.teacher-table td.allocation-ready.active-cell{background:#e5e5e5;box-shadow:inset 0 0 0 1.5px #838383;outline:none}
-.allocation-table td.large-cell.active-plan-cell,.allocation-table td.large-cell.active-cell{background:#e0e0e0}
-@media print{.allocation-table td.allocation-ready,.allocation-table .active-context-label,.allocation-table .active-context-section,.allocation-table .active-plan-cell,.allocation-table .active-cell{box-shadow:none}}
+.allocation-table .active-context-label,.allocation-table th.active-context-section,.allocation-table td.active-plan-cell{box-shadow:inset 0 0 0 1px #888}
+.allocation-table th.active-context-section{font-weight:600}
+@media print{.allocation-table .active-context-label,.allocation-table .active-context-section,.allocation-table .active-plan-cell,.allocation-table .active-cell{box-shadow:none}}
 
 
 /* Dense table labels remain 12px; only split-slot annotations use 10px. */

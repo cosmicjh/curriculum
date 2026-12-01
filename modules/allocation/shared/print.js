@@ -32,7 +32,7 @@ function currentFormModel(state,deptId,unsaved=false){
     const rows=C.teacherRows(state,teacher.id).map(row=>{
       const course=state.courses.find(c=>c.id===row.courseId),groups=course?C.groupsOf(state,course.id):[];
       const values=model.columns.map(column=>{
-        const group=groups.find(g=>g.label===column.label);if(!group)return {hours:null,split:false,pending:false};
+        const group=groups.find(g=>g.label===column.label);if(!group)return {hours:null,split:false,pending:false,unavailable:true};
         const allocations=group.slots.map(slot=>({label:slot.label,hours:C.sum(state.assignments.filter(a=>a.teacherId===teacher.id&&a.sectionId===slot.id).map(a=>a.hours))})).filter(a=>a.hours);
         const pending=C.sum(group.legacy.filter(a=>a.teacherId===teacher.id).map(a=>a.hours)),hours=C.sum(allocations.map(a=>a.hours))+pending,split=C.isSplitGroup(group);
         if(hours&&split)extraNotes.push(`${C.teacherLabel(teacher,ti)} · ${course.name} (${course.grade}학년) ${group.label}: ${pending?pending+'시간 (실제 분반 미지정)':allocations.map(a=>a.label+' '+a.hours+'시간').join(' + ')}`);
@@ -45,14 +45,18 @@ function currentFormModel(state,deptId,unsaved=false){
     if(unmatched.length)extraNotes.push(`${C.teacherLabel(teacher,ti)} · 과목 미연결 원본(교사 합계에 포함): ${unmatched.map(u=>`${u.sourceName} (${u.grade}학년) ${u.label} ${u.hours}시간`).join(' / ')}`);
     return {id:teacher.id,name:teacher.name,isLead:Boolean(teacher.isLead),rows,total:C.teacherHours(state,teacher.id)};
   });
-  if(!teachers.length)teachers.push({id:'',name:'',isLead:false,rows:[{name:'',values:model.columns.map(()=>({hours:null,split:false,pending:false})),total:0}],total:0});
+  if(!teachers.length)teachers.push({id:'',name:'',isLead:false,rows:[{name:'',values:model.columns.map(()=>({hours:null,split:false,pending:false,unavailable:true})),total:0}],total:0});
   return {...model,filled:true,unsaved:Boolean(unsaved),teachers,teacherCount:teachers.length,rowCount:C.sum(teachers.map(t=>t.rows.length)),blankRowCount:C.sum(teachers.map(t=>t.rows.filter(r=>!r.name).length)),extraNotes};
+}
+
+function formReferences(model){
+  return [...model.notes.map(note=>`${note.course} (${note.grade}학년) | ${note.sections.map(g=>`${g.parent}: ${g.slots.map(s=>`${s.label} ${s.hours}시간`).join(' + ')} (합계 ${g.total}시간)`).join(' / ')}`),...(model.extraNotes||[])];
 }
 
 function formSvg(model){
   const W=2810,H=1900,left=175,subject=350,total=105,start=120,gap=24,header=60,bodyRows=model.filled?model.rowCount:model.blankRowCount;
   const n=model.columns.length,cw=(W-left-subject-total)/Math.max(1,n),xSubject=left,xClasses=left+subject,xTotal=W-total;
-  const referenceLines=[...model.notes.map(note=>`${note.course} (${note.grade}학년) | ${note.sections.map(g=>`${g.parent}: ${g.slots.map(s=>`${s.label} ${s.hours}시간`).join(' + ')} (합계 ${g.total}시간)`).join(' / ')}`),...(model.extraNotes||[])].flatMap(line=>wrapReference(line,W-48,22));
+  const referenceLines=formReferences(model).flatMap(line=>wrapReference(line,W-48,22));
   const referenceScale=Math.min(1,440/Math.max(1,56+referenceLines.length*30)),referenceBoxHeight=(56+referenceLines.length*30)*referenceScale,referenceHeight=referenceLines.length?24+referenceBoxHeight:0;
   const budget=H-start-40-header*2-gap-referenceHeight,scale=Math.min(1,budget/(model.plans.length*30+bodyRows*20)),planHeight=30*scale,rowHeight=Math.min(64,(budget-model.plans.length*planHeight)/bodyRows);
   const shapes=[],text=[];
@@ -112,4 +116,4 @@ function formSvg(model){
 
 function blankFormSvg(state,deptId){return formSvg(blankFormModel(state,deptId));}
 function currentFormSvg(state,deptId,unsaved=false){return formSvg(currentFormModel(state,deptId,unsaved));}
-export {blankFormModel,blankFormSvg,currentFormModel,currentFormSvg};
+export {blankFormModel,blankFormSvg,currentFormModel,currentFormSvg,formReferences};

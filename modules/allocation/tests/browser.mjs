@@ -1,6 +1,7 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {runInNewContext} from 'node:vm';
 import {createHarness} from './harness.mjs';
 import {hoursFixture} from './fixtures/demo.js';
 import {checkUi} from './ui-contract.mjs';
@@ -8,10 +9,20 @@ import '../../../scripts/build.mjs';
 import {clickMenu} from '../../../tests/navigation-helper.mjs';
 
 const artifactDirectory='test-results/allocation-workbook';
+const {XLSX}=runInNewContext(await readFile('assets/xlsx.full.min.js','utf8')+'\n;({XLSX})');
 await mkdir(artifactDirectory,{recursive:true});
 const h=await createHarness();let browser;
 const revision=async()=>(await h.sql("SELECT revision FROM ca_sheets WHERE id='d1'")).results[0].revision;
 const sheetSave=request=>request.url().endsWith('/api/courseWorkspace')&&request.postDataJSON()?.path==='/sheets/d1'&&request.postDataJSON()?.method==='PUT';
+const workspaceRequest=(request,match)=>request.url().endsWith('/api/courseWorkspace')&&request.postDataJSON()?.path==='/workspace'&&match(request.postDataJSON().data);
+const courseApi='**/api/courseWorkspace';
+const writable='rgb(255, 255, 255)',readOnly='rgb(236, 236, 236)',unavailable='rgb(214, 214, 214)';
+const background=locator=>locator.evaluate(element=>getComputedStyle(element).backgroundColor);
+const luminance=color=>color.match(/\d+/g).map(channel=>{
+  const value=Number(channel)/255;
+  return value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4;
+}).reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
+const contrast=(light,dark)=>(luminance(light)+0.05)/(luminance(dark)+0.05);
 const steps=[],errors=[];
 async function step(name,fn){const start=performance.now();await fn();steps.push({name,ms:Math.round(performance.now()-start)});console.log('PASS '+name);}
 try{
@@ -23,6 +34,34 @@ try{
   await configureRoutes(context);
   let frame;
   const button=action=>frame.locator('[data-action="'+action+'"]');
+  const excel=()=>button('save-excel');
+  const planCell=()=>frame.locator('.plan-cell[data-plan-column="2A"]').first();
+  const assignment=()=>frame.locator('[data-edit=allocation][data-section=section-d1]');
+  const assignmentCells=()=>frame.locator('.assignment-cell').filter({has:assignment()});
+  const readDownload=async (download,file,name)=>{
+    assert.equal(download.suggestedFilename(),name);
+    const path=artifactDirectory+'/'+file;
+    await download.saveAs(path);
+    return XLSX.read(await readFile(path),{type:'buffer'});
+  };
+  const downloadExcel=async (file,name)=>{
+    const pending=page.waitForEvent('download');
+    await excel().click();
+    return readDownload(await pending,file,name);
+  };
+  const pauseWorkspace=async field=>{
+    await page.evaluate(field=>{
+      const original=window.courseAllocationRequest;
+      let resume;
+      const paused=new Promise(resolve=>{resume=resolve;});
+      window.courseAllocationRequest=async (...args)=>{
+        if(args[1]==='/workspace'&&args[3]?.[field])await paused;
+        return original(...args);
+      };
+      window.resumeWorkspace=()=>{window.courseAllocationRequest=original;resume();};
+    },field);
+    return ()=>page.evaluate(()=>window.resumeWorkspace());
+  };
   const submit=label=>frame.locator('#dialog button[type=submit]').filter({hasText:label}).click();
   const save=async()=>{const response=page.waitForResponse(r=>sheetSave(r.request()));await button('save-sheet').click();assert.equal((await response).status(),200);await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장됨');};
   const workbook=async target=>{
@@ -40,6 +79,68 @@ try{
     return workbook(target);
   };
   await step('접속 및 기존 배당표 표시',async()=>{await page.goto(url);frame=await login(page,"teacher");await page.screenshot({path:artifactDirectory+'/01-workbook.png',fullPage:true});assert.equal(await frame.locator('.plan-table').count(),1);assert.equal(await frame.locator('.teacher-table').count(),1);await checkUi(page,'sheet',artifactDirectory,frame);});
+  await step('입력 모드의 칸 명암·즉시 갱신과 미저장 엑셀 다운로드',async()=>{
+    assert.equal(await excel().innerText(),'엑셀 저장');
+    assert.equal(await frame.getByRole('button',{name:'전체 엑셀 저장',exact:true}).count(),0);
+    await button('new-teacher').click();
+    await frame.locator('.teacher-row').last().locator('[data-edit=teacher-course]').selectOption('course-d1');
+    const allocated=assignment().first(),next=assignment().last(),cells=assignmentCells();
+    assert.equal(await cells.count(),2);
+    assert.equal(await background(planCell()),readOnly);
+    assert.equal(await background(cells.first()),writable);
+    assert.equal(await background(cells.last()),readOnly);
+    assert.equal(await next.isEnabled(),true);
+    assert.equal(await background(frame.locator('.plan-row .inactive-cell').first()),unavailable);
+    assert.equal(await background(frame.locator('.teacher-row .unopened-cell').first()),unavailable);
+    assert.equal(await background(frame.locator('.teacher-sum').first()),readOnly);
+    assert.ok(luminance(writable)-luminance(unavailable)>=0.25);
+    for(const input of [planCell().locator('input'),allocated,next]){
+      const color=await input.evaluate(element=>getComputedStyle(element).color);
+      assert.ok(contrast(await background(input.locator('..')),color)>=4.5);
+    }
+    await allocated.focus();
+    assert.equal(await cells.first().evaluate(cell=>cell.classList.contains('active-cell')),true);
+    assert.equal(await background(cells.first()),writable);
+    assert.equal(await background(planCell()),readOnly);
+    await allocated.press('Escape');
+    assert.equal(await frame.locator('.active-cell,.active-plan-cell').count(),0);
+    assert.equal(await background(cells.first()),writable);
+    await allocated.fill('2');await allocated.press('Enter');
+    assert.equal(await background(cells.last()),writable);
+    await allocated.fill('3');await allocated.press('Enter');
+    assert.equal(await background(cells.last()),readOnly);
+    await frame.locator('[data-view=sheet]').click();
+    await page.screenshot({path:artifactDirectory+'/shading-teacher.png',fullPage:true,animations:'disabled'});
+
+    const downloads=[];
+    const record=download=>downloads.push(download);
+    page.on('download',record);
+    await allocated.fill('4');await excel().click();
+    assert.match(await frame.locator('#toast').innerText(),/입력값을 확인한 뒤 엑셀/);
+    assert.equal(downloads.length,0);
+    page.off('download',record);
+    await allocated.fill('2');
+    const book=await downloadExcel('teacher.xlsx','시수배당_2026_1학기_가상국어.xlsx');
+    assert.deepEqual(Array.from(book.SheetNames),['가상국어']);
+    assert.match(book.Sheets['가상국어'].A2.v,/미저장 내용 포함/);
+    assert.equal(book.Sheets['가상국어'].I11.v,2);
+    assert.equal(await allocated.inputValue(),'2');
+    await allocated.fill('3');await allocated.press('Enter');
+    await button('delete-teacher').last().click();await submit('삭제');
+    assert.equal(await assignment().count(),1);
+
+    const resume=await pauseWorkspace('departmentId');
+    try{
+      await frame.locator('[data-sheet=d2]').click();
+      await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='자료 조회 중');
+      assert.equal(await excel().isDisabled(),true);
+      assert.equal(await background(cells.first()),writable);
+      assert.equal(await background(planCell()),readOnly);
+    }finally{await resume();}
+    await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
+    assert.equal(await excel().isEnabled(),true);
+    await frame.locator('[data-sheet=d1]').click();
+  });
   const otherContext=await browser.newContext(),other=await otherContext.newPage();
   await configureRoutes(otherContext);await other.goto(url);const otherFrame=await login(other,"teacher");
   await step('교사 편집·저장 및 충돌 시 로컬 입력 보존',async()=>{
@@ -62,12 +163,20 @@ try{
   await step('저장 응답 유실 후 같은 작업 ID로 안전하게 재시도',async()=>{
     const before=await revision();
     let firstId;let finish;const failed=new Promise(resolve=>finish=resolve);
+    let resume;const saving=new Promise(resolve=>{resume=resolve;});
     await page.route('**/api/courseWorkspace',async route=>{
       if(!sheetSave(route.request()))return route.fallback();
       firstId=route.request().postDataJSON().data.operationId;
-      const response=await route.fetch();assert.equal(response.status(),200);await route.abort();finish();
+      const response=await route.fetch();assert.equal(response.status(),200);await saving;await route.abort();finish();
     });
-    await frame.locator('[data-edit=teacher-name]').first().fill('가상재시도교사');await frame.locator('[data-edit=teacher-name]').first().press('Tab');await button('save-sheet').click();await failed;
+    try{
+      await frame.locator('[data-edit=teacher-name]').first().fill('가상재시도교사');await frame.locator('[data-edit=teacher-name]').first().press('Tab');await button('save-sheet').click();
+      await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장 중');
+      assert.equal(await excel().isDisabled(),true);
+      assert.equal(await background(planCell()),readOnly);
+      assert.equal(await background(assignmentCells().first()),writable);
+    }finally{resume();}
+    await failed;
     await frame.waitForFunction(()=>!document.querySelector('[data-action=save-sheet]').disabled);await page.unroute('**/api/courseWorkspace');
     const request=page.waitForRequest(sheetSave);await save();assert.equal((await request).postDataJSON().data.operationId,firstId);
     assert.equal(await revision(),before+1);
@@ -75,10 +184,89 @@ try{
   await step('교사 제출·관리자 확정·입력 재개',async()=>{
     await frame.locator('[data-view=validation]').click();await checkUi(page,'validation',artifactDirectory,frame);
     await button('submit').click();await checkUi(page,'dialog',artifactDirectory,frame);await submit('제출');await save();
+    await frame.locator('[data-view=sheet]').click();
+    assert.equal(await background(planCell()),readOnly);
+    assert.equal(await background(assignmentCells().first()),readOnly);
     await page.locator('[data-action=logout]').click();frame=await login(page,'admin');
     assert.equal(await frame.locator('input[type=password]').count(),0);
+    assert.equal(await background(planCell()),readOnly);
+    assert.equal(await background(assignmentCells().first()),readOnly);
     await checkUi(page,'admin-sheet',artifactDirectory,frame);
-    await frame.locator('[data-view=validation]').click();await button('approve').click();await save();await button('reopen').click();await save();await frame.locator('[data-view=sheet]').click();
+    await frame.locator('[data-view=validation]').click();await button('approve').click();await save();
+    await frame.locator('[data-view=sheet]').click();
+    assert.equal(await background(planCell()),readOnly);
+    assert.equal(await background(assignmentCells().first()),readOnly);
+    await frame.locator('[data-view=validation]').click();await button('reopen').click();await save();await frame.locator('[data-view=sheet]').click();
+  });
+  await step('관리자 모드의 칸 명암과 미조회 교과군·탭 순서를 포함한 엑셀',async()=>{
+    assert.equal(await excel().innerText(),'전체 엑셀 저장');
+    assert.equal(await frame.getByRole('button',{name:'엑셀 저장',exact:true}).count(),0);
+    assert.equal(await background(planCell()),writable);
+    assert.equal(await background(assignmentCells().first()),writable);
+    assert.equal(await background(frame.locator('.plan-row .inactive-cell').first()),unavailable);
+    assert.equal(await background(frame.locator('.teacher-row .unopened-cell').first()),unavailable);
+    assert.equal(await background(frame.locator('.plan-row .sum-cell').first()),readOnly);
+    assert.equal(await background(frame.locator('.teacher-sum').first()),readOnly);
+    await checkUi(page,'admin-draft',artifactDirectory,frame);
+
+    const teacher=frame.locator('[data-edit=teacher-name]').first(),original=await teacher.inputValue();
+    await teacher.fill('가상관리자초안');
+    const fail=route=>workspaceRequest(route.request(),data=>data.all===true)?route.abort():route.fallback();
+    await page.route(courseApi,fail);
+    try{
+      const failure=page.waitForEvent('requestfailed',{predicate:request=>workspaceRequest(request,data=>data.all===true)});
+      await excel().click();await failure;
+      await frame.locator('#toast.error').waitFor();
+      assert.equal(await teacher.inputValue(),'가상관리자초안');
+      assert.equal(await excel().isEnabled(),true);
+    }finally{await page.unroute(courseApi,fail);}
+
+    const resume=await pauseWorkspace('all');
+    const pending=page.waitForEvent('download');
+    try{
+      await excel().click();
+      await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='자료 조회 중');
+      assert.equal(await excel().isDisabled(),true);
+      assert.equal(await button('save-sheet').isDisabled(),true);
+      assert.equal(await background(planCell()),writable);
+    }finally{await resume();}
+    const book=await readDownload(await pending,'admin.xlsx','시수배당_2026_1학기_전체.xlsx');
+    assert.deepEqual(Array.from(book.SheetNames),await frame.locator('[data-sheet] span').allTextContents());
+    assert.equal(book.Sheets['가상국어'].A11.v,'가상관리자초안');
+    assert.match(book.Sheets['가상국어'].A2.v,/미저장 내용 포함/);
+    assert.doesNotMatch(book.Sheets['가상수학'].A2.v,/미저장 내용 포함/);
+    assert.equal(book.Sheets['가상수학'].A11.v,'가상교사2');
+    assert.equal(book.Sheets['가상수학'].I11.v,3);
+
+    const other=frame.locator('[data-sheet=d2]');
+    await other.press('Alt+ArrowLeft');
+    const reordered=await downloadExcel('admin-reordered.xlsx','시수배당_2026_1학기_전체.xlsx');
+    assert.deepEqual(Array.from(reordered.SheetNames),['가상수학','가상국어']);
+    for(const sheet of Object.values(reordered.Sheets))assert.match(sheet.A2.v,/미저장 내용 포함/);
+    await other.press('Alt+ArrowRight');
+    await teacher.fill(original);await teacher.press('Enter');
+    assert.equal(await frame.locator('.header-save').innerText(),'저장됨');
+
+    await button('configure-group').first().click();
+    await frame.locator('#group-mode').selectOption('split');
+    for(const index of [1,2]){
+      await frame.locator('#group-use-'+index).check();
+      await frame.locator('#group-hours-'+index).fill('2');
+    }
+    await submit('적용');
+    assert.equal(await background(planCell()),writable);
+    assert.match(await planCell().innerText(),/2A1·2A2/);
+    assert.equal(await planCell().evaluate(cell=>getComputedStyle(cell,'::after').borderTopStyle),'solid');
+    assert.equal(await background(frame.locator('.pending-cell')),writable);
+    await button('resolve-pool').click();
+    await frame.locator('[data-pool-section]').first().fill('1');
+    await frame.locator('[data-pool-section]').last().fill('2');
+    await submit('합계 확인 후 적용');
+    assert.equal(await background(frame.locator('.teacher-table .large-cell')),writable);
+    await frame.locator('#toast.show').waitFor({state:'detached'});
+    await page.screenshot({path:artifactDirectory+'/shading-admin.png',fullPage:true,animations:'disabled'});
+    await button('refresh').click();await submit('확인');
+    await assignment().first().waitFor();
   });
   await step('분반배정 JSON 가져오기·미리보기·저장',async()=>{
     await frame.locator('#hours-import-file').setInputFiles({name:'virtual-course-hours.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(hoursFixture()))});
@@ -93,9 +281,13 @@ try{
     backup.teachers.find(t=>t.id==='teacher-d1').name='가상복원교사';await frame.locator('#backup-file').setInputFiles({name:'virtual-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});await submit('확인');await save();assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상복원교사');
   });
   await step('현재 입력 내용·빈 양식 인쇄 SVG',async()=>{
-    await frame.evaluate(()=>{window.__virtualPrintCount=0;window.print=()=>{window.__virtualPrintCount++;};});
+    await frame.evaluate(()=>{
+      window.__virtualPrintCount=0;window.__virtualExcelLocked=[];
+      window.print=()=>{window.__virtualPrintCount++;window.__virtualExcelLocked.push(document.querySelector('[data-action=save-excel]').disabled);};
+    });
     await button('print-current').click();await frame.waitForFunction(()=>window.__virtualPrintCount===1);assert.equal(await frame.locator('#print-root svg').count(),1);await writeFile(artifactDirectory+'/current-print.svg',await frame.locator('#print-root').innerHTML());
     await button('print-form').click();await frame.waitForFunction(()=>window.__virtualPrintCount===2);assert.equal(await frame.locator('#print-root svg').count(),1);
+    assert.deepEqual(await frame.evaluate(()=>window.__virtualExcelLocked),[true,true]);
   });
   await step('교과군 생성·학교 설정·성능 측정',async()=>{
     await button('new-dept').click();await frame.locator('#dialog [name=name]').fill('가상시험교과');await submit('시트 추가');await button('save-sheet').click();await frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장됨');
@@ -217,6 +409,7 @@ try{
     const school=frame.locator('#school-form [name=name]'),originalSchool=await school.inputValue();
     await school.fill('가상미저장학교');const originalOrder=await order();
     await view('sheet').click();await view('validation').click();
+    await excel().click();
     assert.equal(await view('settings').getAttribute('aria-current'),'page');
     assert.match(await frame.locator('#toast').innerText(),/학교 설정을 먼저 저장/);
     assert.equal(await school.inputValue(),'가상미저장학교');
