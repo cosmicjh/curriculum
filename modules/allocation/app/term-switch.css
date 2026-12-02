@@ -1,12 +1,3 @@
-.workbook-brand {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.workbook-brand > .platform-term[hidden] {
-  display: none;
-}
-
 .workbook-term {
   display: flex;
   align-items: center;

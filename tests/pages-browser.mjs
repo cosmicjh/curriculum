@@ -178,7 +178,12 @@ try{
   await workbook.locator('.workbook').waitFor();
   assert(await workbook.getByRole('button',{name:'학교 설정',exact:true}).isVisible());
   assert(await workbook.locator('.workbook-brand [title="시수배당 학기"]').isVisible());
-  assert(await workbook.getByText('통합시간표 2026-2',{exact:true}).isVisible());
+  assert.equal(await workbook.locator('.platform-term').count(),0);
+  await workbook.getByRole('button',{name:'학기 전환',exact:true}).click();
+  const terms=workbook.getByRole('dialog',{name:'학기 전환'});
+  await terms.waitFor();
+  assert(await terms.getByText('통합시간표 활성 학기 2026-2',{exact:true}).isVisible());
+  await terms.getByRole('button',{name:'닫기'}).click();
   assert.equal(await workbook.locator('input[type=password]').count(),0);
   assert.equal(new URL(page.url()).origin,pages);
   assert(requests.some(r=>r.action==='courseWorkspace'&&r.authorized));
@@ -380,6 +385,8 @@ try{
   assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));
   await openCourse();assert.equal(await teacherName.inputValue(),'가상저장401보존');
   await markFrame();await setDraft('가상로그아웃폐기');
+  const exitFocus=book.getByRole('button',{name:'나가기',exact:true});
+  if(await exitFocus.isVisible())await exitFocus.click();
   editor.once('dialog',dialog=>dialog.accept());
   await editor.locator('[data-action=logout]').click();await editor.locator('#login-role').waitFor();
   assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));

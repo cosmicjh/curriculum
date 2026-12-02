@@ -22,7 +22,7 @@ const request=createTransport();
 
 const app=document.querySelector('#app'),dialog=document.querySelector('#dialog');
 let state,toastTimer;
-const cloud={ready:false,admin:false,saving:false,globalRevision:0,revisions:{},base:{},globalBase:null,dirty:new Set(),globalDirty:false,context:null,loaded:new Set(),scoped:true,loading:false,fullLoading:false,loadTicket:0,activeTerm:null};
+const cloud={ready:false,admin:false,saving:false,globalRevision:0,revisions:{},base:{},globalBase:null,dirty:new Set(),globalDirty:false,context:null,loaded:new Set(),scoped:true,loading:false,fullLoading:false,loadTicket:0};
 const FRAME_KEY='course-allocation-frame-ratio';
 let frameRatio=null,frameDrag=null;
 try{const saved=localStorage.getItem(FRAME_KEY);if(saved!==null&&Number.isFinite(Number(saved))&&Number(saved)>0&&Number(saved)<100)frameRatio=Number(saved);}catch{}
@@ -35,11 +35,8 @@ const badge=(t,cl='')=>`<span class="pill ${cl}">${e(t)}</span>`;
 const dept=()=>state.departments.find(d=>d.id===ui.deptId)??state.departments[0];
 const allocationTerm=()=>state.school.year+'-'+state.school.semester;
 function setPlatformTerm(term){
-  cloud.activeTerm=term;
-  const label=app.querySelector('.platform-term');
-  if(!label)return;
-  label.hidden=!term||term===allocationTerm();
-  label.textContent=label.hidden?'':'통합시간표 '+term;
+  const label=dialog.querySelector('[data-platform-term]');
+  if(label)label.textContent=term?'통합시간표 활성 학기 '+term:'';
 }
 const draft=()=>dept().status==='draft';
 const excelBusy=()=>ui.printing||ui.exporting||cloud.saving||cloud.loading;
@@ -49,6 +46,14 @@ const groupOptions=(sel,all=false)=>`${all?'<option value="all">전체 교과(�
 const items=()=>[...R.catalog,...(state.customCatalog??[])];
 const heading=(t,s,b='')=>`<div class="page-heading"><div><h1>${t}</h1></div><div class="actions">${b}</div></div>`;
 const columns=()=>state.school.grades.flatMap(g=>[...Array.from({length:g.classCount},(_,i)=>({grade:g.grade,label:`${g.grade}-${i+1}`,caption:String(i+1),kind:'homeroom'})),...Array.from({length:g.movingCount},(_,i)=>({grade:g.grade,label:`${g.grade}${C.letter(i+1)}`,caption:`${g.grade}${C.letter(i+1)}`,kind:'moving'}))]);
+function paintFullscreen(status){
+  const button=app.querySelector('[data-action=fullscreen]');
+  if(!button)return;
+  button.hidden=!status?.available;
+  button.textContent=status?.active?'나가기':'전체화면';
+}
+window.setCourseFullscreen=paintFullscreen;
+
 function toast(t,error=false){const x=document.querySelector('#toast');x.textContent=t;x.className=`show ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>x.className='',error?6000:3000);}
 
 function mutate(label,fn,paint=render){if(!cloud.ready||cloud.saving||cloud.loading){toast('연결 또는 저장을 확인하세요.',true);return false;}try{const next=C.clone(state);fn(next);S.invalidateParts(next);C.assertState(next);next.history.unshift({at:new Date().toISOString(),action:label});next.history=next.history.slice(0,200);state=next;for(const d of state.departments)if(!cloud.globalBase.departmentIds.includes(d.id))cloud.loaded.add(d.id);markDirty();paint();return true;}catch(err){toast(err.message,true);return false;}}
@@ -109,7 +114,8 @@ function render(){
   if(departmentRename)finishDepartmentRename(false);
   ui.deptId=dept().id;
   const old=document.querySelector('.sheet-scroll'),oldPlan=document.querySelector('.plan-scroll'),scroll=old?{left:old.scrollLeft,top:old.scrollTop,planTop:oldPlan?.scrollTop??0}:null;
-  const admin=ui.mode==='admin';
+  const admin=ui.mode==='admin',d=dept(),busy=cloud.saving||cloud.loading,editable=draft()&&!busy,m=C.metrics(state,d.id);
+  const dataAction=(action,label,disabled=false)=>btn(action,label,'','small',`role="menuitem" tabindex="-1" ${disabled?'disabled':''}`);
   const nav=[['sheet','배당표'],...(admin?[['settings','학교 설정']]:[]),['validation','검증']];
   let dock=app.querySelector('.sheet-dock');
   if(!dock){
@@ -120,16 +126,33 @@ function render(){
   // Keep tab nodes mounted between clicks, including while another sheet loads.
   dock.insertAdjacentHTML('beforebegin',`
     <header class="workbook-header">
-      <div class="workbook-brand"><strong>시수배당표</strong><div class="workbook-term"><span title="시수배당 학기">${state.school.year}학년도 ${state.school.semester}학기</span>${admin?btn('switch-term','학기 전환','','small',`aria-haspopup="dialog" ${cloud.saving||cloud.loading?'disabled':''}`):''}</div><span class="platform-term" hidden></span></div>
-      <div class="header-actions"><span class="header-save">${cloud.loading?'자료 조회 중':cloud.dirty.has(dept().id)||cloud.globalDirty?'저장 전':'저장됨'}</span>${btn('save-sheet',e(dept().name)+' 저장','','primary',`data-id="${dept().id}" ${cloud.saving||cloud.loading?'disabled':''}`)}</div>
+      <div class="sheet-title-line"><h1 title="${e(d.name)}">${e(d.name)}</h1>${badge(statusText[d.status])}<span class="sheet-overview">${m.courseCount}개 과목 · ${m.planned}시간</span>${admin&&ui.view==='sheet'?btn('rename-dept','이름 변경','','small ghost',editable?'':'disabled')+btn('delete-dept','교과군 삭제','','small ghost',`aria-haspopup="dialog" ${!editable||state.departments.length===1?'disabled':''}`):''}</div>
+      <nav class="workbook-nav" aria-label="작업 메뉴">${nav.map(([v,n])=>`<button data-view="${v}" class="${ui.view===v?'active':''}" ${ui.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav>
+      <div class="workbook-brand"><div class="workbook-term"><span title="시수배당 학기">${state.school.year}학년도 ${state.school.semester}학기</span>${admin?btn('switch-term','학기 전환','','small',`aria-haspopup="dialog" ${cloud.saving||cloud.loading?'disabled':''}`):''}</div></div>
+      ${admin?'<span class="hours-import-pending" role="status" hidden></span>':''}
+      <div class="file-actions">
+        ${admin?`<div class="workbook-data">${btn('data-menu','자료 ▾','','small','id="data-menu-button" aria-label="자료" aria-haspopup="menu" aria-controls="data-menu" aria-expanded="false"')}<div id="data-menu" role="menu" aria-labelledby="data-menu-button" hidden>
+          ${dataAction('server-hours','서버 분반배정',busy)}
+          ${dataAction('hours-import','분반배정 파일',busy)}
+          ${dataAction('refresh','불러오기')}
+          ${dataAction('backup','백업')}
+          ${dataAction('restore','복원')}
+          ${dataAction('csv','CSV')}
+          ${dataAction('timetable-transfer','시간표용 JSON')}
+          ${dataAction('timetable-sync','교육과정 편성·운영 지원 도구로 전달')}
+          ${dataAction('reset-data','초기화',busy||ui.printing)}
+        </div></div>`:''}
+        ${btn('print-form','양식 인쇄','','small',ui.printing||cloud.saving||cloud.loading?'disabled':'')}${btn('print-current','입력 내용 인쇄','','small',ui.printing||cloud.saving||cloud.loading?'disabled':'')}${btn('save-excel',admin?'전체 엑셀 저장':'엑셀 저장','','small',excelBusy()?'disabled':'')}
+      </div>
+      <div class="header-actions"><span class="header-save">${cloud.loading?'자료 조회 중':cloud.dirty.has(dept().id)||cloud.globalDirty?'저장 전':'저장됨'}</span>${btn('save-sheet',e(dept().name)+' 저장','','primary',`data-id="${dept().id}" title="${e(dept().name)} 저장" ${cloud.saving||cloud.loading?'disabled':''}`)}</div>
+      ${btn('fullscreen','전체화면','','small','hidden')}
     </header>
-    <div class="workbook-nav"><nav aria-label="작업 메뉴">${nav.map(([v,n])=>`<button data-view="${v}" class="${ui.view===v?'active':''}" ${ui.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="file-actions">${admin?`${btn('server-hours','서버 분반배정','','small',cloud.saving||cloud.loading?'disabled':'')+btn('hours-import','분반배정 파일','upload','small',cloud.saving||cloud.loading?'disabled':'')}${btn('refresh','불러오기','','small')}${btn('backup','백업','download','small')}${btn('restore','복원','upload','small')}${btn('csv','CSV','download','small')}${btn('timetable-transfer','시간표용 JSON','download','small')}${btn('timetable-sync','교육과정 편성·운영 지원 도구로 전달','','small')}${btn('reset-data','초기화','','small',cloud.saving||cloud.loading||ui.printing?'disabled':'')}`:''}${btn('print-form','양식 인쇄','','small',ui.printing||cloud.saving||cloud.loading?'disabled':'')}${btn('print-current','입력 내용 인쇄','','small',ui.printing||cloud.saving||cloud.loading?'disabled':'')}${btn('save-excel',admin?'전체 엑셀 저장':'엑셀 저장','','small',excelBusy()?'disabled':'')}</div></div>
-    ${ui.mode==='admin'&&ui.importedDeptIds?.some(id=>cloud.dirty.has(id))?`<p class="hours-import-pending" data-pending="import">분반배정 가져오기 적용됨 · 저장할 교과군: ${ui.importedDeptIds.filter(id=>cloud.dirty.has(id)).map(id=>e(state.departments.find(d=>d.id===id)?.name)).join(' · ')}</p>`:''}
-    ${ui.mode==='admin'&&ui.resetDeptIds?.some(id=>cloud.dirty.has(id))?`<p class="hours-import-pending" data-pending="reset">초기화 적용됨 · 저장할 교과군: ${ui.resetDeptIds.filter(id=>cloud.dirty.has(id)).map(id=>e(state.departments.find(d=>d.id===id)?.name)).join(' · ')}</p>`:''}
-    ${!draft()?`<div class="notice neutral">${e(dept().name)} · ${statusText[dept().status]}</div>`:''}
+    <span class="selection-context row-order-sr" role="status"></span>
     <main id="main" class="${ui.view==='sheet'?'sheet-main':'page-main'}">${({sheet:sheetView,settings:settingsView,validation:validationView}[ui.view]??sheetView)()}</main>`);
+  app.querySelector('.workbook').classList.toggle('input-mode',!admin);
   paintDepartmentTabs();
-  setPlatformTerm(cloud.activeTerm);
+  paintSaveState();
+  paintFullscreen(window.parent.getCourseFullscreen?.(window));
   applyFrameSize();alignHorizontalScroll(scroll?.left);observeHorizontalFrames();const next=document.querySelector('.sheet-scroll');if(scroll&&next){next.scrollLeft=scroll.left;next.scrollTop=scroll.top;const plan=document.querySelector('.plan-scroll');if(plan){plan.scrollLeft=scroll.left;plan.scrollTop=scroll.planTop;}}applyHighlight();
 }
 function paintDepartmentTabs(){
@@ -291,8 +314,9 @@ function finishDepartmentRename(apply,focus=false){
       mutate('교과군 이름 변경',s=>renameDepartment(s,id,name),()=>{
         paintDepartmentTabs();paintSaveState();
         if(id!==ui.deptId)return;
-        app.querySelector('.sheet-title-line h1').textContent=name;
-        app.querySelector('[data-action=save-sheet]').textContent=name+' 저장';
+        const heading=app.querySelector('.sheet-title-line h1'),save=app.querySelector('[data-action=save-sheet]');
+        heading.textContent=heading.title=name;
+        save.textContent=save.title=name+' 저장';
         app.querySelector('#course-plan-frame').setAttribute('aria-label',name+' 개설 과목 계획');
         app.querySelector('#teacher-allocation-frame').setAttribute('aria-label',name+' 교사별 시수 배당표');
       });
@@ -486,15 +510,14 @@ window.addEventListener('blur',()=>cancelRowOrder());
 window.addEventListener('resize',()=>{if(rowOrderGesture||rowOrderKeyboard)cancelRowOrder('순서 변경을 취소했습니다.');});
 
 function sheetView(){
-  const d=dept(),gm=gridModel(),cs=gm.courses,ts=gm.teachers,cols=columns(),admin=ui.mode==='admin',editable=draft()&&!cloud.saving&&!cloud.loading,m=C.metrics(state,d.id);
+  const d=dept(),gm=gridModel(),cs=gm.courses,ts=gm.teachers,cols=columns(),admin=ui.mode==='admin',editable=draft()&&!cloud.saving&&!cloud.loading;
   const planReady=admin&&draft()?'allocation-ready':'';
-  const top=cs.map((c,ci)=>{const gs=gm.groups(c.id);return `<tr class="plan-row" data-course="${c.id}"><td class="sticky-teacher plan-grade"><div class="plan-grade-content"><span>${c.grade}학년</span>${admin?rowOrderHandle('course',c.id,`${c.grade}학년 ${c.name}`,editable&&cs.length>1):''}</div></td><td class="sticky-subject">${admin?`<select data-edit="course-name" data-id="${c.id}" aria-label="${c.grade}학년 ${e(c.name)} 개설 과목" ${editable?'':'disabled'}>${courseOptions(c)}</select><div class="course-cell-tools">${btn('configure-group','분반','','mini',`data-id="${c.id}" ${editable?'':'disabled'}`)}${btn('remove-course','삭제','','mini',`data-id="${c.id}" aria-label="${e(c.name)} 개설 취소" ${editable?'':'disabled'}`)}</div>`:`${e(c.name)}`}</td>${cols.map(col=>{if(col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(g&&C.isSplitGroup(g)){const p=C.groupPlan(g);return `<td class="plan-cell large-cell ${planReady}" data-plan-column="${col.label}"><button class="split-plan-button" data-action="edit-group" data-id="${g.id}" title="${p.label} · 총 ${p.total}시간" aria-label="${e(c.name)} ${g.label} ${p.label} 분반 설정" ${admin&&editable?'':'disabled'}><span>${p.total}</span><small>${g.slots.map(s=>s.label).join('·')}</small></button></td>`;}return `<td class="plan-cell ${planReady} ${g?.review?'review-cell':''}" data-plan-column="${col.label}"><input data-edit="planned" data-course="${c.id}" data-column="${col.label}" type="number" min="0" max="40" value="${g?.slots[0].hours??''}" aria-label="${e(c.name)} ${col.label} 분반당 시수" ${admin&&editable?'':'disabled'}>${admin?btn('configure-group','⋯','','cell-detail',`data-id="${c.id}" data-column="${col.label}" aria-label="${e(c.name)} ${col.label} 분반 설정" ${editable?'':'disabled'}`):''}</td>`;}).join('')}<td class="sum-cell">${C.sum(gs.flatMap(g=>g.slots.map(s=>s.hours)))}</td></tr>`;}).join('');
+  const top=cs.map((c,ci)=>{const gs=gm.groups(c.id);return `<tr class="plan-row" data-course="${c.id}"><td class="sticky-teacher plan-grade"><div class="plan-grade-content"><span>${c.grade}학년</span>${admin?rowOrderHandle('course',c.id,`${c.grade}학년 ${c.name}`,editable&&cs.length>1):''}</div></td><td class="sticky-subject">${admin?`<select data-edit="course-name" data-id="${c.id}" aria-label="${c.grade}학년 ${e(c.name)} 개설 과목" ${editable?'':'disabled'}>${courseOptions(c)}</select><div class="course-cell-tools">${btn('configure-group','분반','','mini',`data-id="${c.id}" ${editable?'':'disabled'}`)}${btn('remove-course','삭제','','mini',`data-id="${c.id}" aria-label="${e(c.name)} 개설 취소" ${editable?'':'disabled'}`)}</div>`:`<span class="course-label" title="${e(c.name)}">${e(c.name)}</span>`}</td>${cols.map(col=>{if(col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(g&&C.isSplitGroup(g)){const p=C.groupPlan(g);return `<td class="plan-cell large-cell ${planReady}" data-plan-column="${col.label}"><button class="split-plan-button" data-action="edit-group" data-id="${g.id}" title="${p.label} · 총 ${p.total}시간" aria-label="${e(c.name)} ${g.label} ${p.label} 분반 설정" ${admin&&editable?'':'disabled'}><span>${p.total}</span><small>${g.slots.map(s=>s.label).join('·')}</small></button></td>`;}return `<td class="plan-cell ${planReady} ${g?.review?'review-cell':''}" data-plan-column="${col.label}"><input data-edit="planned" data-course="${c.id}" data-column="${col.label}" type="number" min="0" max="40" value="${g?.slots[0].hours??''}" aria-label="${e(c.name)} ${col.label} 분반당 시수" ${admin&&editable?'':'disabled'}>${admin?btn('configure-group','⋯','','cell-detail',`data-id="${c.id}" data-column="${col.label}" aria-label="${e(c.name)} ${col.label} 분반 설정" ${editable?'':'disabled'}`):''}</td>`;}).join('')}<td class="sum-cell">${C.sum(gs.flatMap(g=>g.slots.map(s=>s.hours)))}</td></tr>`;}).join('');
   const appendCourse=admin?`<tr class="new-course-row"><td class="sticky-teacher"><select data-control="new-grade" aria-label="새 과목 학년" ${editable?'':'disabled'}>${[1,2,3].map(g=>`<option value="${g}" ${g===ui.grade?'selected':''}>${g}학년</option>`).join('')}</select></td><td class="sticky-subject"><select data-control="new-course" aria-label="새 개설 과목" ${editable?'':'disabled'}>${courseOptions(null,ui.newCourse)}</select></td><td colspan="${cols.length+1}" class="new-course-actions">${btn('add-course','과목 개설','plus','small',editable?'':'disabled')}</td></tr>`:'';
-  const body=ts.map((t,ti)=>{const rows=gm.rows(t),unmapped=gm.unmapped(t.id);return rows.map((r,ri)=>{const c=cs.find(c=>c.id===r.courseId),gs=c?gm.groups(c.id):[];return `<tr class="teacher-row ${ri===0?'teacher-start':''}" data-teacher="${t.id}" data-course="${r.courseId}">${ri===0?`<td class="sticky-teacher teacher-name-cell" data-teacher="${t.id}" rowspan="${rows.length}"><div class="teacher-identity"><input data-edit="teacher-name" data-id="${t.id}" value="${e(t.name)}" placeholder="교사명" size="4" maxlength="50" aria-label="교사 ${ti+1} 이름" ${editable?'':'disabled'}><label class="lead-teacher"><input type="checkbox" data-edit="teacher-lead" data-id="${t.id}" aria-label="교사 ${ti+1} 부장" ${t.isLead?'checked':''} ${editable?'':'disabled'}><span>부장</span></label></div><div class="teacher-row-actions">${rowOrderHandle('teacher',t.id,C.teacherLabel(t,ti),editable&&ts.length>1)}${btn('new-teacher-subject','+ 과목','','mini',`data-id="${t.id}" ${editable?'':'disabled'}`)}${btn('delete-teacher','교사 삭제','','mini muted',`data-id="${t.id}" ${editable?'':'disabled'}`)}</div>${unmapped.length?`<button class="unmapped-link" data-action="alias" data-id="${t.id}">과목 연결 ${C.sum(unmapped.map(a=>a.hours))}h</button>`:''}</td>`:''}<td class="sticky-subject teacher-subject-cell"><div class="teacher-course-control"><select data-edit="teacher-course" data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} 담당 과목" ${editable?'':'disabled'}><option value="">담당 과목 선택</option>${cs.map(x=>`<option value="${x.id}" ${x.id===r.courseId?'selected':''}>${e(x.name)} (${x.grade}학년)</option>`).join('')}</select>${c||rows.length>1?btn('remove-teacher-course','삭제','','course-delete',`data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} ${e(c?.name??'빈 과목 행')} 삭제" ${editable?'':'disabled'}`):''}</div></td>${cols.map(col=>{if(!c||col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(!g)return '<td class="unopened-cell"></td>';const ready=assignmentReady(gm,t.id,g)?'allocation-ready':'';if(g.legacy.length){const h=C.sum(g.legacy.filter(a=>a.teacherId===t.id).map(a=>a.hours));return `<td class="pending-cell ${C.isSplitGroup(g)?'large-cell':''} ${ready}">${btn('resolve-pool',h||'·','','cell-button',`data-id="${g.id}" data-teacher="${t.id}" title="원본 합산 배정을 하위 분반에 나누기" ${editable?'':'disabled'}`)}</td>`;}if(C.isSplitGroup(g)){const actual=g.slots.map(s=>({label:s.label,hours:gm.assignment(t.id,s.id)})).filter(a=>a.hours),h=C.sum(actual.map(a=>a.hours)),labels=actual.map(a=>a.label).join(' · ');return `<td class="large-cell ${ready}"><button type="button" data-action="teacher-split" data-id="${g.id}" data-teacher="${t.id}" class="cell-button split-assignment" title="${labels||'실제 분반 선택'}" aria-label="교사 ${ti+1} ${g.label} 실제 분반 배정" ${editable?'':'disabled'}><span>${h||'선택'}</span>${labels?`<small>${e(labels)}</small>`:''}</button></td>`;}const s=g.slots[0],h=gm.assignment(t.id,s.id)||'';return `<td class="assignment-cell ${ready}"><input data-edit="allocation" data-teacher="${t.id}" data-section="${s.id}" type="number" min="0" max="${s.hours}" value="${h}" aria-label="교사 ${ti+1} ${e(c.name)} ${col.label} 담당 시수" ${editable?'':'disabled'}></td>`;}).join('')}${ri===0?`<td class="sum-cell teacher-sum" data-teacher-sum="${t.id}" rowspan="${rows.length}">${gm.hours(t.id)||''}</td>`:''}</tr>`;}).join('');}).join('');
+  const body=ts.map((t,ti)=>{const rows=gm.rows(t),unmapped=gm.unmapped(t.id),addLabel=e(C.teacherLabel(t,ti)+' 과목 추가');return rows.map((r,ri)=>{const c=cs.find(c=>c.id===r.courseId),gs=c?gm.groups(c.id):[];return `<tr class="teacher-row ${ri===0?'teacher-start':''}" data-teacher="${t.id}" data-course="${r.courseId}">${ri===0?`<td class="sticky-teacher teacher-name-cell" data-teacher="${t.id}" rowspan="${rows.length}"><div class="teacher-identity">${rowOrderHandle('teacher',t.id,C.teacherLabel(t,ti),editable&&ts.length>1)}<input data-edit="teacher-name" data-id="${t.id}" value="${e(t.name)}" placeholder="교사명" size="4" maxlength="50" aria-label="교사 ${ti+1} 이름" ${editable?'':'disabled'}></div>${admin?`<div class="teacher-row-actions"><label class="lead-teacher"><input type="checkbox" data-edit="teacher-lead" data-id="${t.id}" aria-label="교사 ${ti+1} 부장" ${t.isLead?'checked':''} ${editable?'':'disabled'}><span>부장</span></label>${btn('delete-teacher','교사 삭제','','mini muted',`data-id="${t.id}" ${editable?'':'disabled'}`)}</div>`:''}${unmapped.length?`<button class="unmapped-link" data-action="alias" data-id="${t.id}">과목 연결 ${C.sum(unmapped.map(a=>a.hours))}h</button>`:''}</td>`:''}<td class="sticky-subject teacher-subject-cell"><div class="teacher-course-control"><select data-edit="teacher-course" data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} 담당 과목" title="${e(c?`${c.name} (${c.grade}학년)`:'담당 과목 선택')}" ${editable?'':'disabled'}><option value="">담당 과목 선택</option>${cs.map(x=>`<option value="${x.id}" ${x.id===r.courseId?'selected':''}>${e(x.name)} (${x.grade}학년)</option>`).join('')}</select>${ri===rows.length-1?btn('new-teacher-subject','+','','mini add-teacher-subject',`data-id="${t.id}" aria-label="${addLabel}" title="${addLabel}" ${editable?'':'disabled'}`):''}${c||rows.length>1?btn('remove-teacher-course','삭제','','course-delete',`data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} ${e(c?.name??'빈 과목 행')} 삭제" ${editable?'':'disabled'}`):''}</div></td>${cols.map(col=>{if(!c||col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(!g)return '<td class="unopened-cell"></td>';const ready=assignmentReady(gm,t.id,g)?'allocation-ready':'';if(g.legacy.length){const h=C.sum(g.legacy.filter(a=>a.teacherId===t.id).map(a=>a.hours));return `<td class="pending-cell ${C.isSplitGroup(g)?'large-cell':''} ${ready}">${btn('resolve-pool',h||'·','','cell-button',`data-id="${g.id}" data-teacher="${t.id}" title="원본 합산 배정을 하위 분반에 나누기" ${editable?'':'disabled'}`)}</td>`;}if(C.isSplitGroup(g)){const actual=g.slots.map(s=>({label:s.label,hours:gm.assignment(t.id,s.id)})).filter(a=>a.hours),h=C.sum(actual.map(a=>a.hours)),labels=actual.map(a=>a.label).join(' · ');return `<td class="large-cell ${ready}"><button type="button" data-action="teacher-split" data-id="${g.id}" data-teacher="${t.id}" class="cell-button split-assignment" title="${labels||'실제 분반 선택'}" aria-label="교사 ${ti+1} ${g.label} 실제 분반 배정" ${editable?'':'disabled'}><span>${h||'선택'}</span>${labels?`<small>${e(labels)}</small>`:''}</button></td>`;}const s=g.slots[0],h=gm.assignment(t.id,s.id)||'';return `<td class="assignment-cell ${ready}"><input data-edit="allocation" data-teacher="${t.id}" data-section="${s.id}" type="number" min="0" max="${s.hours}" value="${h}" aria-label="교사 ${ti+1} ${e(c.name)} ${col.label} 담당 시수" ${editable?'':'disabled'}></td>`;}).join('')}${ri===0?`<td class="sum-cell teacher-sum" data-teacher-sum="${t.id}" rowspan="${rows.length}">${gm.hours(t.id)||''}</td>`:''}</tr>`;}).join('');}).join('');
   const tableStyle=`width:calc(var(--frozen-width) + var(--class-width) * ${cols.length} + var(--total-width))`,colgroup=`<colgroup><col class="teacher-width"><col class="subject-width">${cols.map(()=>'<col class="class-width">').join('')}<col class="total-width"></colgroup>`;
   const classHeaders=cols.map(col=>`<th scope="col" data-column="${col.label}" class="${col.kind==='moving'?'moving-head':''}">${col.caption}</th>`).join('');
-  return `<div class="sheet-heading"><div class="sheet-title-line"><h1 style="min-width:0;overflow-wrap:anywhere">${e(d.name)}</h1>${admin?btn('rename-dept','이름 변경','','small ghost',editable?'':'disabled')+btn('delete-dept','교과군 삭제','','small ghost',`aria-haspopup="dialog" ${!editable||state.departments.length===1?'disabled':''}`):''}<span class="sheet-overview">${m.courseCount}개 과목 · ${m.planned}시간</span>${badge(statusText[d.status])}</div><div class="selection-context" role="status" aria-live="polite"></div></div>
-  <div class="sheet-canvas">
+  return `<div class="sheet-canvas">
     <section id="course-plan-frame" class="plan-scroll" data-scroll="plan" tabindex="0" aria-label="${e(d.name)} 개설 과목 계획">
       <table class="allocation-table plan-table" style="${tableStyle}">${colgroup}<thead><tr class="grade-bands"><th scope="col" class="sticky-teacher" rowspan="2">개설 과목</th><th scope="col" class="sticky-subject subject-heading" rowspan="2"><span>과목</span>${admin?btn('new-custom','과목 직접 추가','','header-add',editable?'':'disabled'):''}</th>${state.school.grades.map(g=>g.classCount+g.movingCount?`<th scope="colgroup" colspan="${g.classCount+g.movingCount}" class="grade-band">${g.grade}학년</th>`:'').join('')}<th scope="col" rowspan="2" class="total-head">합계</th></tr><tr class="class-labels">${classHeaders}</tr></thead>
       <tbody>${top||(!admin?`<tr><td class="fixed-pane-span empty-sheet" colspan="2">개설된 과목이 없습니다.</td><td colspan="${cols.length+1}"></td></tr>`:'')}${appendCourse}</tbody></table>
@@ -502,9 +525,14 @@ function sheetView(){
     <div class="frame-resizer" data-resize="frames" role="separator" aria-orientation="horizontal" aria-label="개설 과목과 교사 배당표 높이 조절" aria-controls="course-plan-frame teacher-allocation-frame" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" tabindex="0" title="위아래로 드래그하거나 방향키로 높이 조절"></div>
     <section id="teacher-allocation-frame" class="sheet-scroll" data-scroll="teachers" tabindex="0" aria-label="${e(d.name)} 교사별 시수 배당표">
       <table class="allocation-table teacher-table" style="${tableStyle}">${colgroup}<thead><tr class="class-labels"><th class="fixed-pane-span section-title" scope="colgroup" colspan="2"><h2>교사별 시수 배분</h2></th>${classHeaders}<th scope="col" class="total-head">합계</th></tr></thead>
-      <tbody>${body||`<tr><td class="fixed-pane-span empty-sheet" colspan="2">교사 행을 추가하세요.</td><td colspan="${cols.length+1}"></td></tr>`}<tr class="append-row"><td class="fixed-pane-span" colspan="2">${btn('new-teacher','교사 추가','plus','small',editable?'':'disabled')}</td><td colspan="${cols.length+1}"></td></tr></tbody></table>
+      <tbody>${body||`<tr><td class="fixed-pane-span empty-sheet" colspan="2">${admin?'교사 행을 추가하세요.':'등록된 교사가 없습니다.'}</td><td colspan="${cols.length+1}"></td></tr>`}${admin?`<tr class="append-row"><td class="fixed-pane-span" colspan="2">${btn('new-teacher','교사 추가','plus','small',editable?'':'disabled')}</td><td colspan="${cols.length+1}"></td></tr>`:''}</tbody></table>
     </section>
-  </div>`;
+  </div>
+  <section class="department-request">
+    <div class="request-heading"><label for="department-request">요청사항</label>${admin?`<label class="requests-open"><input type="checkbox" id="requests-open" ${state.requestsOpen?'checked':''} ${cloud.saving||cloud.loading?'disabled':''}>교사 작성 허용(전체 교과군)</label>`:''}</div>
+    <textarea id="department-request" rows="2" maxlength="2000" ${editable&&(admin||state.requestsOpen)?'':'readonly'}>
+${e(d.request)}</textarea>
+  </section>`;
 }
 
 function settingsView(){return `${heading('학교 설정','학급·이동 분반 수를 설정합니다. 교과군은 하단 시트에서 추가·전환합니다.')}<section class="panel"><div class="panel-head" style="flex-wrap:wrap"><h2>학교 설정</h2>${cloud.admin?`<div class="bottom-actions" style="margin-top:0;flex-wrap:wrap">${btn('performance','성능 측정','','small')}</div>`:''}</div><div class="panel-body"><form id="school-form"><div class="form-grid"><label class="field">학교명<input name="name" value="${e(state.school.name)}" placeholder="학교명 입력" maxlength="80"></label><label class="field">학년도<input name="year" value="${state.school.year}" readonly></label><label class="field">학기<input name="semester" value="${state.school.semester}학기" readonly></label></div><div class="table-scroll spaced"><table class="grade-table"><thead><tr><th>학년</th><th>원반 수</th><th>이동수업 분반 수</th><th>이동수업 코드</th></tr></thead><tbody>${state.school.grades.map(g=>`<tr><td>${g.grade}학년</td><td><input name="class${g.grade}" aria-label="${g.grade}학년 원반 수" type="number" min="0" max="40" value="${g.classCount}" required></td><td><input name="moving${g.grade}" aria-label="${g.grade}학년 이동 분반 수" type="number" min="0" max="52" value="${g.movingCount}" required></td><td class="muted">${g.movingCount?`${g.grade}A부터 ${g.grade}${C.letter(g.movingCount)}까지`:'없음'}</td></tr>`).join('')}</tbody></table></div><p class="setting-note spaced">대형 분반의 하위 분반은 과목별로 지정합니다. 3C1·3C2를 개설해도 학년 전체 이동수업 코드 수는 증가하지 않습니다.</p><div class="bottom-actions"><button type="submit" class="primary">학교 설정 저장</button></div></form></div></section>`;}
@@ -529,7 +557,6 @@ async function openTermDialog(){
   const {activeTerm,archivedTerms}=await api('/term');
   if(dialog.open)return;
   assertCanSwitchTerm();
-  setPlatformTerm(activeTerm);
   const current=allocationTerm(),{year,semester}=state.school;
   const next=semester===1?year+'-2':year<2100?(year+1)+'-1':current;
   const suggested=activeTerm!==current&&/^(?:20\d{2}|2100)-[12]$/.test(activeTerm)?activeTerm:next;
@@ -541,7 +568,7 @@ async function openTermDialog(){
     <div class="field full"><label for="term-archive">보관 학기</label><select id="term-archive" name="archive" ${archives.length?'':'disabled'}>
       <option value="">${archives.length?'선택':'보관 학기 없음'}</option>${archives.map(term=>`<option value="${e(term)}">${e(term)}</option>`).join('')}
     </select></div>
-    </div><p data-term-outcome role="status"></p><p>현재 ${current} 학기 작업본을 보관합니다.</p>`,async(values,form)=>{
+    </div><p data-platform-term></p><p data-term-outcome role="status"></p><p>현재 ${current} 학기 작업본을 보관합니다.</p>`,async(values,form)=>{
     assertCanSwitchTerm();
     const term=Number(values.get('year'))+'-'+values.get('semester');
     if(!form.checkValidity()||term===current)return;
@@ -565,6 +592,7 @@ async function openTermDialog(){
       focus?.focus({preventScroll:true});
     }
   },'전환 확인');
+  setPlatformTerm(activeTerm);
   const form=dialog.querySelector('form'),outcome=form.querySelector('[data-term-outcome]'),submit=form.querySelector('[type=submit]');
   const {year:yearInput,semester:semesterInput,archive}=form.elements;
   function paintTarget(){
@@ -675,14 +703,62 @@ function focusCell(selector,{select=true,scroll=false}={}){
   if(select&&x.tagName==='INPUT'&&['text','number','search','url','tel','password'].includes(x.type)){try{x.select();}catch{}}
   return x;
 }
+function closeDataMenu(restoreFocus=false){
+  const menu=app.querySelector('#data-menu'),button=app.querySelector('#data-menu-button');
+  if(!menu||menu.hidden)return;
+  menu.hidden=true;
+  button.setAttribute('aria-expanded','false');
+  if(restoreFocus)button.focus();
+}
+function dataMenuItems(menu){return [...menu.querySelectorAll('button:not(:disabled)')];}
+function openDataMenu(button,last=false){
+  const menu=app.querySelector('#data-menu'),rect=button.getBoundingClientRect();
+  menu.hidden=false;
+  const top=rect.bottom+2;
+  menu.style.top=top+'px';
+  menu.style.maxHeight=Math.max(44,innerHeight-top-8)+'px';
+  menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';
+  button.setAttribute('aria-expanded','true');
+  dataMenuItems(menu).at(last?-1:0)?.focus();
+}
+document.addEventListener('keydown',event=>{
+  const element=event.target,menu=element.closest?.('#data-menu');
+  if(element.id==='data-menu-button'&&['ArrowDown','ArrowUp'].includes(event.key)){
+    event.preventDefault();openDataMenu(element,event.key==='ArrowUp');return;
+  }
+  if(!element.closest?.('.workbook-data'))return;
+  if(event.key==='Escape'&&!app.querySelector('#data-menu').hidden){
+    event.preventDefault();event.stopPropagation();closeDataMenu(true);return;
+  }
+  if(!menu||!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+  event.preventDefault();
+  const items=dataMenuItems(menu),index=items.indexOf(element);
+  const next=event.key==='Home'?0:event.key==='End'?items.length-1:(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+  items[next]?.focus();
+});
+document.addEventListener('focusout',event=>{
+  if(event.target.closest?.('.workbook-data')&&!event.relatedTarget?.closest?.('.workbook-data'))closeDataMenu();
+});
+window.addEventListener('resize',()=>closeDataMenu(true));
+window.addEventListener('blur',()=>closeDataMenu());
+
 document.addEventListener('click',async event=>{
-  const b=event.target.closest('button');if(!b)return;if(b.dataset.view){if(!cloud.loading&&!cloud.saving)route(b.dataset.view);return;}
+  const b=event.target.closest('button');
+  if(b?.id==='data-menu-button'){
+    if(b.getAttribute('aria-expanded')==='true')closeDataMenu(true);
+    else openDataMenu(b);
+    return;
+  }
+  if(!event.target.closest('.workbook-data'))closeDataMenu();
+  if(b?.closest('#data-menu'))closeDataMenu(true);
+  if(b?.dataset.action==='fullscreen'){window.parent.toggleCourseFullscreen?.(window);return;}
+  if(!b)return;if(b.dataset.view){if(!cloud.loading&&!cloud.saving)route(b.dataset.view);return;}
   if(b.dataset.sheet){
     if(!canLeaveSchoolSettings())return;
     if(event.detail<2){ui.view='sheet';departmentTabSelection=selectDept(b.dataset.sheet);await departmentTabSelection;}
     return;
   }
-  const id=b.dataset.id;if(cloud.loading||cloud.saving){toast('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.',true);return;}if(['backup','restore','csv','timetable-transfer','timetable-sync','hours-import','server-hours','reset-data'].includes(b.dataset.action)&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}
+  const id=b.dataset.id;if(cloud.loading||cloud.saving){toast('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.',true);return;}if(['backup','restore','csv','timetable-transfer','timetable-sync','hours-import','server-hours','reset-data','new-teacher','delete-teacher'].includes(b.dataset.action)&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}
   const actions={
     'server-hours':()=>openServerHours(),'performance':showPerformance,'reset-data':resetDialog,'print-current':printCurrentForm,'save-excel':saveExcel,
     'hours-import':()=>{requireImportAdmin();document.querySelector('#hours-import-file').value='';document.querySelector('#hours-import-file').click();},
@@ -711,14 +787,28 @@ document.addEventListener('click',async event=>{
     'fix-issue':()=>{const x=C.validate(state,dept().id)[Number(b.dataset.index)];if(!x)return;if(!draft()){toast('입력을 다시 열어 주세요.',true);return;}if(x.type==='pool')poolDialog(x.groupId);else if(x.type==='structure')groupDialog(x.courseId,state.groups.find(g=>g.id===x.groupId).label);else if(x.type==='alias')aliasDialog();else{ui.view='sheet';render();if(x.type==='teacher')focusCell(`[data-edit=teacher-name][data-id="${x.teacherId}"]`);else toast('배당표에서 해당 과목의 분반 시수를 확인하세요.');}}
   };try{await actions[b.dataset.action]?.();}catch(err){if(dialog.open)document.querySelector('#dialog-error').textContent=err.message;else toast(err.message,true);}
 });
-function saveInput(input){const type=input.dataset.edit,id=input.dataset.id,v=input.value;if(['planned','course-name'].includes(type)&&!cloud.admin){toast('관리자 모드에서 수정하세요.',true);return false;}const handlers={'course-name':s=>{const c=s.courses.find(c=>c.id===id),item=items().find(c=>c.id===v);if(!item)throw new Error('과목을 선택하세요.');C.assertDraft(s,c.deptId);if(s.courses.some(x=>x.id!==id&&x.deptId===c.deptId&&x.grade===c.grade&&R.normalize(x.name)===R.normalize(item.name)))throw new Error('이미 개설된 과목입니다.');Object.assign(c,{name:item.name,kind:'subject',catalogId:item.id,officialGroupId:item.groupId,category:item.category,curriculum:item.curriculum});},planned:s=>C.setPlannedCell(s,input.dataset.course,columns().find(c=>c.label===input.dataset.column),v===''?0:v),'teacher-lead':s=>{const t=s.teachers.find(t=>t.id===id);C.assertDraft(s,t.deptId);t.isLead=input.checked;},'teacher-name':s=>C.setTeacherName(s,id,v),'teacher-course':s=>C.setTeacherRow(s,input.dataset.teacher,input.dataset.row,v),allocation:s=>C.setAssignment(s,input.dataset.section,input.dataset.teacher,v===''?0:v)};if(!handlers[type])return true;
+function saveInput(input){const type=input.dataset.edit,id=input.dataset.id,v=input.value;if(['planned','course-name','teacher-lead'].includes(type)&&!cloud.admin){toast('관리자 모드에서 수정하세요.',true);return false;}const handlers={'course-name':s=>{const c=s.courses.find(c=>c.id===id),item=items().find(c=>c.id===v);if(!item)throw new Error('과목을 선택하세요.');C.assertDraft(s,c.deptId);if(s.courses.some(x=>x.id!==id&&x.deptId===c.deptId&&x.grade===c.grade&&R.normalize(x.name)===R.normalize(item.name)))throw new Error('이미 개설된 과목입니다.');Object.assign(c,{name:item.name,kind:'subject',catalogId:item.id,officialGroupId:item.groupId,category:item.category,curriculum:item.curriculum});},planned:s=>C.setPlannedCell(s,input.dataset.course,columns().find(c=>c.label===input.dataset.column),v===''?0:v),'teacher-lead':s=>{const t=s.teachers.find(t=>t.id===id);C.assertDraft(s,t.deptId);t.isLead=input.checked;},'teacher-name':s=>C.setTeacherName(s,id,v),'teacher-course':s=>C.setTeacherRow(s,input.dataset.teacher,input.dataset.row,v),allocation:s=>C.setAssignment(s,input.dataset.section,input.dataset.teacher,v===''?0:v)};if(!handlers[type])return true;
   if(type==='course-name'&&(!v||state.courses.find(c=>c.id===id)?.catalogId===v))return true;
   if(type==='teacher-lead'&&Boolean(state.teachers.find(t=>t.id===id)?.isLead)===input.checked)return true;
   if(type==='teacher-course'&&C.teacherRows(state,input.dataset.teacher).find(r=>r.id===input.dataset.row)?.courseId===v)return true;
   if(type==='planned'){const g=C.groupsOf(state,input.dataset.course).find(g=>g.label===input.dataset.column);if((g?.slots[0]?.hours??0)===Number(v||0))return true;}
   if(type==='teacher-name'&&state.teachers.find(t=>t.id===id)?.name===v.trim())return true;if(type==='allocation'&&(state.assignments.find(a=>a.sectionId===input.dataset.section&&a.teacherId===input.dataset.teacher)?.hours??0)===Number(v||0))return true;return mutateCell(({'course-name':'개설 과목 변경',planned:'분반별 필요 시수 입력','teacher-lead':'부장 표시 변경','teacher-name':'교사명 입력','teacher-course':'교사 담당 과목 지정',allocation:'교사별 담당 시수 입력'})[type],handlers[type],{...input.dataset});}
 document.addEventListener('change',event=>{const x=event.target,c=x.dataset.control;if(c==='new-course'){ui.newCourse=x.value;return;}if(c==='new-grade'){ui.grade=Number(x.value);return;}if(c==='group-parent'){chooseGroupParent(x.dataset.course,x.value);return;}if(c==='group-preview'){updateGroupPreview();return;}if(x.dataset.edit){const committed=committedFields.get(x);committedFields.delete(x);if(committed&&committed.value===x.value&&committed.checked===x.checked)return;const focused=document.activeElement===x,selector=controlSelector(x);if(!saveInput(x))repaintSheetPanel();if(focused&&selector)focusCell(selector,{select:false});}});
-document.addEventListener('input',event=>{if(event.target.dataset.control==='group-preview')updateGroupPreview();});
+document.addEventListener('input',event=>{
+  const input=event.target;
+  if(input.dataset.control==='group-preview')updateGroupPreview();
+  if(input.id==='department-request'&&!input.readOnly&&!cloud.saving&&!cloud.loading&&input.value.length<=input.maxLength){
+    const d=dept();
+    if(!input.value&&cloud.base[d.id]?.department.request===undefined)delete d.request;
+    else d.request=input.value;
+    markDirty([d.id],false);paintSaveState();
+  }
+  if(input.id==='requests-open'&&cloud.admin&&!cloud.saving&&!cloud.loading){
+    if(!input.checked&&cloud.globalBase.requestsOpen===undefined)delete state.requestsOpen;
+    else state.requestsOpen=input.checked;
+    markDirty([],true);paintSaveState();
+  }
+});
 // 일반 셀 입력은 현재 교과군만 복사·검사합니다. 다른 교과군의 로컬 입력은 그대로 둡니다.
 function mutateCell(label,fn,change){
   if(!cloud.ready||cloud.saving||cloud.loading){toast('연결 또는 저장을 확인하세요.',true);return false;}
@@ -739,10 +829,16 @@ function queueCellPaint(change){
 function paintSaveState(){
   const save=document.querySelector('.header-save');if(save)save.textContent=cloud.saving?'저장 중':cloud.loading?'자료 조회 중':cloud.dirty.has(dept().id)||cloud.globalDirty?'저장 전':'저장됨';
   for(const d of state.departments){const dot=document.querySelector(`.sheet-tab[data-sheet="${d.id}"] .unsaved-dot`);if(dot)dot.hidden=!cloud.dirty.has(d.id);}
-  for(const [kind,ids,prefix] of [['import',ui.importedDeptIds,'분반배정 가져오기 적용됨'],['reset',ui.resetDeptIds,'초기화 적용됨']]){
-    const notice=document.querySelector(`[data-pending="${kind}"]`);if(!notice)continue;
-    const pending=(ids||[]).filter(id=>cloud.dirty.has(id));notice.hidden=!pending.length;
-    notice.textContent=prefix+' · 저장할 교과군: '+pending.map(id=>state.departments.find(d=>d.id===id)?.name||'').join(' · ');
+  const notice=app.querySelector('.hours-import-pending');
+  if(notice){
+    const messages=[];
+    for(const [ids,prefix] of [[ui.importedDeptIds,'분반배정 가져오기 적용됨'],[ui.resetDeptIds,'초기화 적용됨']]){
+      const names=(ids||[]).filter(id=>cloud.dirty.has(id)).map(id=>state.departments.find(d=>d.id===id)?.name).filter(Boolean);
+      if(names.length)messages.push(prefix+' · 저장할 교과군: '+names.join(' · '));
+    }
+    const message=messages.join(' / ');
+    if(notice.textContent!==message)notice.textContent=notice.title=message;
+    notice.hidden=!message;
   }
 }
 function repaintSheetPanel(){
@@ -750,6 +846,8 @@ function repaintSheetPanel(){
   const main=document.querySelector('#main');if(!main||ui.view!=='sheet'){render();return;}
   main.innerHTML=sheetView();applyFrameSize();alignHorizontalScroll(scroll.left);observeHorizontalFrames();
   const next=document.querySelector('.sheet-scroll'),nextPlan=document.querySelector('.plan-scroll');if(next){next.scrollTop=scroll.top;next.scrollLeft=scroll.left;}if(nextPlan)nextPlan.scrollTop=scroll.planTop;
+  const m=C.metrics(state,dept().id);
+  app.querySelector('.sheet-overview').textContent=`${m.courseCount}개 과목 · ${m.planned}시간`;
   paintSaveState();applyHighlight();
 }
 function paintCellChanges(changes){
@@ -769,7 +867,12 @@ function paintCellChanges(changes){
       const name=document.querySelector(`[data-edit="teacher-name"][data-id="${t.id}"]`),lead=document.querySelector(`[data-edit="teacher-lead"][data-id="${t.id}"]`);
       if(name)name.value=t.name;if(lead)lead.checked=Boolean(t.isLead);
       const index=model.teachers.findIndex(t=>t.id===x.id),handle=document.querySelector(`[data-row-drag="teacher"][data-id="${t.id}"]`);
-      if(handle){handle.setAttribute('aria-label',C.teacherLabel(t,index)+' 순서 드래그');handle.setAttribute('title','드래그하여 순서 변경 · 키보드: Space, 방향키, Enter');}
+      const label=C.teacherLabel(t,index),addCourse=document.querySelector(`[data-action="new-teacher-subject"][data-id="${t.id}"]`);
+      if(handle){handle.setAttribute('aria-label',label+' 순서 드래그');handle.setAttribute('title','드래그하여 순서 변경 · 키보드: Space, 방향키, Enter');}
+      if(addCourse){
+        addCourse.title=label+' 과목 추가';
+        addCourse.setAttribute('aria-label',addCourse.title);
+      }
     }
   }
   paintSaveState();applyHighlight();
@@ -955,10 +1058,11 @@ function emptyPart(department){return {department:{...department,sourceTotal:nul
 function stateFromParts(global,departments,parts,history=[]){
   const byId=new Map(parts.map(p=>[p.department.id,p]));
   const ordered=departments.map(d=>byId.get(d.id)||emptyPart(d));
-  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
+  const {requestsOpen}=global;
+  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
 }
 function adopt(result){
-  cloud.admin=result.admin===true;cloud.activeTerm=result.activeTerm??null;ui.mode=cloud.admin?'admin':'input';
+  cloud.admin=result.admin===true;ui.mode=cloud.admin?'admin':'input';
   if(!result.partial){
     const next=C.assertState(result.state);state=next;cloud.loaded=new Set(next.departments.map(d=>d.id));cloud.scoped=false;
     cloud.base=Object.fromEntries(next.departments.map(d=>[d.id,C.clone(S.departmentPart(next,d.id))]));
@@ -971,7 +1075,7 @@ function adopt(result){
 }
 function mergeWorkspace(result){
   if(result.admin===false&&cloud.admin){cloud.admin=false;ui.mode='input';ui.view='sheet';}
-  if(result.activeTerm!==undefined)cloud.activeTerm=result.activeTerm;
+  if(result.activeTerm!==undefined)setPlatformTerm(result.activeTerm);
   if(!result.partial){
     result={...result,partial:true,global:S.globalPart(result.state),departments:result.state.departments,parts:result.state.departments.map(d=>S.departmentPart(result.state,d.id))};
   }
@@ -1208,6 +1312,11 @@ window.addEventListener('beforeprint',()=>{
   catch(err){document.querySelector('#print-root').innerHTML='<p>입력값을 확인한 뒤 인쇄하세요.</p>';toast(err.message,true);}
 });
 
+
+window.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!event.defaultPrevented&&!dialog.open&&window.parent.getCourseFullscreen?.(window)?.active)
+    window.parent.toggleCourseFullscreen(window);
+});
 
 return openServerHours;
 })().catch(error=>{document.querySelector("#app").textContent="배당표를 열지 못했습니다: "+error.message;});

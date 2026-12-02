@@ -74,11 +74,13 @@ try{
   await workbook.locator('#school-form input[name=name]').fill('가상 작성 중');
   const initialUrl=page.url();assert.equal(context.pages().length,1);
   await page.screenshot({path:'test-results/course-desktop.png',fullPage:true});
+  await workbook.getByRole('button',{name:'나가기',exact:true}).click();
   await clickMenu(page,page.locator('[data-tab=students]'));await idle();
   assert(await page.locator('#course-pane').isHidden());
   await clickMenu(page,page.locator('[data-tab=hours]'));await idle();
   assert.equal(await workbook.locator('#school-form input[name=name]').inputValue(),'가상 작성 중');
   assert.equal(page.url(),initialUrl);
+  await workbook.getByRole('button',{name:'나가기',exact:true}).click();
   await clickMenu(page,page.locator('[data-tab=allocation]'));await idle();
  });
  await step('admin edits a room without losing the draft when switching tabs',async()=>{

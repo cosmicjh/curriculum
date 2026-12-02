@@ -27,7 +27,10 @@ const steps=[],errors=[];
 async function step(name,fn){const start=performance.now();await fn();steps.push({name,ms:Math.round(performance.now()-start)});console.log('PASS '+name);}
 try{
   const url=await h.listen();
-  const configureRoutes=context=>context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
+  const configureRoutes=async context=>{
+    await context.addInitScript(()=>{Object.defineProperty(document,'fullscreenEnabled',{value:false});});
+    await context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
+  };
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:process.platform==='win32'?{channel:'msedge'}:{})});
   const context=await browser.newContext({hasTouch:true,viewport:{width:1440,height:1000}}),page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
@@ -35,6 +38,7 @@ try{
   let frame;
   const button=action=>frame.locator('[data-action="'+action+'"]');
   const excel=()=>button('save-excel');
+  const dataAction=async action=>{await button('data-menu').click();await button(action).click();};
   const planCell=()=>frame.locator('.plan-cell[data-plan-column="2A"]').first();
   const assignment=()=>frame.locator('[data-edit=allocation][data-section=section-d1]');
   const assignmentCells=()=>frame.locator('.assignment-cell').filter({has:assignment()});
@@ -78,12 +82,23 @@ try{
     await clickMenu(target,target.locator('#sidebar [data-tab=hours]'));
     return workbook(target);
   };
+  const admin=await h.login(true);
+  async function changeRoster(edit){
+    const {data}=await h.api('/workspace','GET',{},admin);
+    const part=data.parts[0];
+    edit(part.teachers);
+    const result=await h.api('/sheets/d1','PUT',{part,revision:data.revisions.d1,globalRevision:data.globalRevision,operationId:crypto.randomUUID()},admin);
+    assert(result.ok,result.error);
+  }
+  await changeRoster(teachers=>teachers.push({id:'virtual-shading-teacher',deptId:'d1',name:'',targetHours:null,rows:[]}));
   await step('접속 및 기존 배당표 표시',async()=>{await page.goto(url);frame=await login(page,"teacher");await page.screenshot({path:artifactDirectory+'/01-workbook.png',fullPage:true});assert.equal(await frame.locator('.plan-table').count(),1);assert.equal(await frame.locator('.teacher-table').count(),1);await checkUi(page,'sheet',artifactDirectory,frame);});
   await step('입력 모드의 칸 명암·즉시 갱신과 미저장 엑셀 다운로드',async()=>{
     assert.equal(await excel().innerText(),'엑셀 저장');
     assert.equal(await frame.getByRole('button',{name:'전체 엑셀 저장',exact:true}).count(),0);
-    await button('new-teacher').click();
-    await frame.locator('.teacher-row').last().locator('[data-edit=teacher-course]').selectOption('course-d1');
+    assert.equal(await button('new-teacher').count(),0);
+    assert.equal(await button('delete-teacher').count(),0);
+    assert.equal(await frame.locator('[data-edit=teacher-lead]').count(),0);
+    await frame.locator('.teacher-row[data-teacher=virtual-shading-teacher] [data-edit=teacher-course]').selectOption('course-d1');
     const allocated=assignment().first(),next=assignment().last(),cells=assignmentCells();
     assert.equal(await cells.count(),2);
     assert.equal(await background(planCell()),readOnly);
@@ -126,7 +141,7 @@ try{
     assert.equal(book.Sheets['가상국어'].I11.v,2);
     assert.equal(await allocated.inputValue(),'2');
     await allocated.fill('3');await allocated.press('Enter');
-    await button('delete-teacher').last().click();await submit('삭제');
+    await button('remove-teacher-course').last().click();
     assert.equal(await assignment().count(),1);
 
     const resume=await pauseWorkspace('departmentId');
@@ -141,16 +156,20 @@ try{
     assert.equal(await excel().isEnabled(),true);
     await frame.locator('[data-sheet=d1]').click();
   });
+  await changeRoster(teachers=>teachers.pop());
+  await page.reload();await clickMenu(page,page.locator('#sidebar [data-tab=hours]'));frame=await workbook(page);
   const otherContext=await browser.newContext(),other=await otherContext.newPage();
   await configureRoutes(otherContext);await other.goto(url);const otherFrame=await login(other,"teacher");
   await step('교사 편집·저장 및 충돌 시 로컬 입력 보존',async()=>{
-    await frame.locator('[data-edit=teacher-name]').first().fill('가상브라우저교사');await frame.locator('[data-edit=teacher-name]').first().press('Tab');await save();
+    await frame.locator('[data-edit=teacher-name]').first().fill('가상브라우저교사');await frame.locator('[data-edit=teacher-name]').first().press('Tab');
+    const add=frame.getByRole('button',{name:'가상브라우저교사 과목 추가',exact:true});
+    assert.equal(await add.getAttribute('title'),'가상브라우저교사 과목 추가');await save();
     await otherFrame.locator('[data-edit=teacher-name]').first().fill('가상충돌보존');await otherFrame.locator('[data-edit=teacher-name]').first().press('Tab');
     const pending=other.waitForResponse(r=>sheetSave(r.request()));await otherFrame.locator('[data-action=save-sheet]').click();assert.equal((await pending).status(),409);assert.equal(await otherFrame.locator('[data-edit=teacher-name]').first().inputValue(),'가상충돌보존');
     await otherContext.close();
   });
   await step('교과군 전환 및 저장본 재조회',async()=>{await frame.locator('[data-sheet=d2]').click();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();await frame.locator('[data-sheet=d1]').click();assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상브라우저교사');await page.reload();await clickMenu(page,page.locator('#sidebar [data-tab=hours]'));frame=await workbook(page);assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상브라우저교사');});
-  await step('입력 모드의 + 과목은 저장·교과군 전환 뒤에도 표시되고 관리자 탭 편집은 잠긴다',async()=>{
+  await step('입력 모드의 과목 추가 버튼은 저장·교과군 전환 뒤에도 표시되고 관리자 탭 편집은 잠긴다',async()=>{
     await button('new-teacher-subject').click();await save();
     const otherTab=frame.locator('[data-sheet=d2]');
     await otherTab.dblclick();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
@@ -265,7 +284,7 @@ try{
     assert.equal(await background(frame.locator('.teacher-table .large-cell')),writable);
     await frame.locator('#toast.show').waitFor({state:'detached'});
     await page.screenshot({path:artifactDirectory+'/shading-admin.png',fullPage:true,animations:'disabled'});
-    await button('refresh').click();await submit('확인');
+    await dataAction('refresh');await submit('확인');
     await assignment().first().waitFor();
   });
   await step('분반배정 JSON 가져오기·미리보기·저장',async()=>{
@@ -274,11 +293,11 @@ try{
   });
   let backup;
   await step('JSON 백업 및 CSV 다운로드',async()=>{
-    let event=page.waitForEvent('download');await button('backup').click();let download=await event;backup=JSON.parse(await readFile(await download.path(),'utf8'));assert.equal(backup.schemaVersion,1);assert.equal(backup.departments.length,2);
-    event=page.waitForEvent('download');await button('csv').click();download=await event;assert.match(await readFile(await download.path(),'utf8'),/가상재시도교사/);
+    let event=page.waitForEvent('download');await dataAction('backup');let download=await event;backup=JSON.parse(await readFile(await download.path(),'utf8'));assert.equal(backup.schemaVersion,1);assert.equal(backup.departments.length,2);
+    event=page.waitForEvent('download');await dataAction('csv');download=await event;assert.match(await readFile(await download.path(),'utf8'),/가상재시도교사/);
   });
   await step('JSON 백업 복원',async()=>{
-    backup.teachers.find(t=>t.id==='teacher-d1').name='가상복원교사';await frame.locator('#backup-file').setInputFiles({name:'virtual-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});await submit('확인');await save();assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상복원교사');
+    backup.teachers.find(t=>t.id==='teacher-d1').name='가상복원교사';delete backup.requestsOpen;for(const d of backup.departments)delete d.request;await frame.locator('#backup-file').setInputFiles({name:'virtual-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});await submit('확인');await save();assert.equal(await frame.locator('[data-edit=teacher-name]').first().inputValue(),'가상복원교사');
   });
   await step('현재 입력 내용·빈 양식 인쇄 SVG',async()=>{
     await frame.evaluate(()=>{
@@ -339,7 +358,7 @@ try{
     assert.equal((await saveDepartment('d2',403)).code,'sheet_locked');
     await tab('d1').click();await checkAdminCourseTools();await tab('d2').click();
     assert.equal(await frame.locator('.plan-row[data-course="'+courseId+'"]').count(),1);
-    await button('refresh').click();await submit('확인');await saved();
+    await dataAction('refresh');await submit('확인');await saved();
   });
   await step('제출된 교과군은 이름 변경·순서 이동·삭제가 잠긴다',async()=>{
     const before=await order();
@@ -370,7 +389,7 @@ try{
     assert(await tab(third).evaluate(el=>el===document.activeElement));await pending();
     const response=page.waitForResponse(r=>writeFor('/global',r));await button('save-sheet').click();
     assert.equal((await response).status(),200);await saved();
-    await button('refresh').click();await saved();assert.deepEqual(await order(),['d2','d1',third]);
+    await dataAction('refresh');await saved();assert.deepEqual(await order(),['d2','d1',third]);
     await page.setViewportSize({width:390,height:844});
     const start=await tab('d2').boundingBox(),end=await tab('d1').boundingBox();
     const cdp=await context.newCDPSession(page);
@@ -401,7 +420,7 @@ try{
     assert.equal(await title.innerText(),'가상변경수학');await pending();await saveDepartment('d2');
     await tab('d2').press('F2');await name.fill('가상최종수학');
     await button('save-sheet').click();await saved();
-    await button('refresh').click();await saved();assert.equal(await tab('d2').innerText(),'가상최종수학');
+    await dataAction('refresh');await saved();assert.equal(await tab('d2').innerText(),'가상최종수학');
     await checkUi(page,'department-tabs',artifactDirectory,frame);
   });
   await step('미저장 학교명은 상단 메뉴와 하단 탭 이동을 막고 교과군 삭제를 열 수 없다',async()=>{
@@ -452,7 +471,7 @@ try{
     }finally{release.resolve();await page.unroute('**/api/courseWorkspace',gate);}
     assert.equal(await selected(),'d1');assert.equal(await name.inputValue(),'가상다른교과미저장');
     assert.equal((await h.api('/workspace?departmentId='+third,'GET',undefined,await h.login(true))).status,404);
-    await saveDepartment('d1');await button('refresh').click();await saved();assert.deepEqual(await order(),['d2','d1']);
+    await saveDepartment('d1');await dataAction('refresh');await saved();assert.deepEqual(await order(),['d2','d1']);
   });
   await step('다른 관리자가 수정한 교과군 삭제는 409로 거부되고 마지막 교과군은 잠긴다',async()=>{
     const started=Promise.withResolvers(),release=Promise.withResolvers();
@@ -479,7 +498,7 @@ try{
     const name=frame.locator('[data-edit=teacher-name]').first();
     assert.notEqual(await name.inputValue(),'가상다른관리자수정');
     await frame.locator('#dialog').getByRole('button',{name:'취소',exact:true}).click();
-    await button('refresh').click();await saved();assert.equal(await name.inputValue(),'가상다른관리자수정');
+    await dataAction('refresh');await saved();assert.equal(await name.inputValue(),'가상다른관리자수정');
     await button('delete-dept').click();const deleted=page.waitForResponse(r=>writeFor('/global',r));
     await frame.locator('#dialog button[type=submit]').press('Enter');
     assert.equal((await deleted).status(),200);await tab('d2').waitFor({state:'detached'});
@@ -546,3 +565,5 @@ try{
   await writeFile(artifactDirectory+'/browser.json',JSON.stringify(report,null,2)+'\n');
   console.log(`브라우저 시험 ${steps.length}개 통과`);
 }finally{await browser?.close();await h.close();}
+
+await import('./focus-browser.mjs');

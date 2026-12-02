@@ -45,9 +45,9 @@ try{
   const {page,frame}=await login('admin');
   const switchButton=frame.locator('[data-action=switch-term]');
   const dialog=frame.getByRole('dialog',{name:'학기 전환'});
-  const platformTerm=frame.locator('.platform-term');
+  const platformTerm=dialog.locator('[data-platform-term]');
   const termLabel=frame.locator('[title="시수배당 학기"]');
-  assert.equal(await platformTerm.textContent(),'통합시간표 2026-2');
+  assert.equal(await frame.locator('.platform-term').count(),0);
   assert.equal(await termLabel.textContent(),'2026학년도 1학기');
   await checkUi(page,'term-header',directory,frame);
 
@@ -113,6 +113,7 @@ try{
 
   await switchButton.click();
   await dialog.waitFor();
+  assert.equal(await platformTerm.textContent(),'통합시간표 활성 학기 2026-2');
   const year=dialog.getByLabel('학년도'),semester=dialog.getByLabel('학기',{exact:true}),archive=dialog.getByLabel('보관 학기');
   const confirm=dialog.getByRole('button',{name:'전환 확인'});
   assert.deepEqual([await year.inputValue(),await semester.inputValue(),await archive.inputValue()],['2026','2','2026-2']);
@@ -123,14 +124,15 @@ try{
   await dialog.waitFor({state:'hidden'});
   assert.equal(await frame.evaluate(()=>document.activeElement.dataset.action),'switch-term');
   assert.equal(await termLabel.textContent(),'2026학년도 2학기');
-  assert(!await platformTerm.isVisible());
+  assert.equal(await frame.locator('.platform-term').count(),0);
   const restored=(await get('/state')).data.state;
   assert.equal(restored.school.name,'가상 보관 학교');
   assert.equal(restored.school.grades[0].classCount,3);
-  console.log('PASS 기본 대상 추천, 보관본 복원, 활성 학기와 같을 때 차이 숨김');
+  console.log('PASS 기본 대상 추천, 보관본 복원, 상단 활성 학기 미표시');
 
   await switchButton.click();
   await dialog.waitFor();
+  assert.equal(await platformTerm.textContent(),'통합시간표 활성 학기 2026-2');
   assert.deepEqual([await year.inputValue(),await semester.inputValue()],['2027','1']);
   await archive.selectOption('2026-1');
   assert.deepEqual([await year.inputValue(),await semester.inputValue()],['2026','1']);
@@ -148,12 +150,14 @@ try{
   assert.equal(fresh.departments.length,1);
   assert.equal(fresh.courses.length,0);
   assert.equal((await get()).data.activeTerm,'2026-2');
-  assert.equal(await platformTerm.textContent(),'통합시간표 2026-2');
+  await switchButton.click();await dialog.waitFor();
+  assert.equal(await platformTerm.textContent(),'통합시간표 활성 학기 2026-2');
+  await dialog.getByRole('button',{name:'닫기'}).click();
   console.log('PASS 다음 학기 추천 및 새 작업본 생성, 플랫폼 활성 학기 독립');
 
   const teacher=await login('teacher');
   assert.equal(await teacher.frame.locator('[data-action=switch-term]').count(),0);
-  assert.equal(await teacher.frame.locator('.platform-term').textContent(),'통합시간표 2026-2');
+  assert.equal(await teacher.frame.locator('.platform-term,[data-platform-term]').count(),0);
   const teacherCookie=await h.login(false);
   assert.equal((await h.api('/term','GET',{},teacherCookie)).status,403);
   assert.equal((await h.api('/term','POST',{term:'2026-1'},teacherCookie)).status,403);
@@ -162,6 +166,7 @@ try{
 
   await frame.getByRole('button',{name:'학교 설정',exact:true}).click();
   await schoolName.fill('가상 미저장 설정 유지');
+  await frame.locator('[data-action=fullscreen]').click();
   await clickMenu(page,page.locator('#sidebar [data-tab=settings]'));
   await page.getByText('새 학기 만들기',{exact:true}).click();
   await page.locator('#create-year').fill('2027');
@@ -171,9 +176,12 @@ try{
   await page.getByRole('button',{name:'학기 전환',exact:true}).click();
   await page.locator('#header .term-label').filter({hasText:'2027학년도 1학기'}).waitFor();
   await clickMenu(page,page.locator('#sidebar [data-tab=hours]'));
-  assert(!await platformTerm.isVisible());
+  assert.equal(await frame.locator('.platform-term').count(),0);
   assert.equal(await schoolName.inputValue(),'가상 미저장 설정 유지');
   assert.equal(await termLabel.textContent(),'2027학년도 1학기');
+  await schoolName.fill(await schoolName.getAttribute('value'));
+  await switchButton.click();await dialog.waitFor();
+  assert.equal(await platformTerm.textContent(),'통합시간표 활성 학기 2027-1');
   assert.deepEqual(errors,[]);
   console.log('PASS 통합시간표 학기 변경 표시 갱신 및 기존 설정 입력 보존');
 }finally{

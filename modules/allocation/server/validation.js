@@ -16,7 +16,8 @@ export function operationId(value) {
   return value;
 }
 export function assemble(global, parts, history=[]) {
-  return {schemaVersion:1,uiVersion:3,school:global.school,source:global.source??{},customCatalog:global.customCatalog??[],
+  const {requestsOpen}=global;
+  return {schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),source:global.source??{},customCatalog:global.customCatalog??[],
     departments:parts.map(p=>p.department),teachers:parts.flatMap(p=>p.teachers),courses:parts.flatMap(p=>p.courses),
     groups:parts.flatMap(p=>p.groups),assignments:parts.flatMap(p=>p.assignments),unmapped:parts.flatMap(p=>p.unmapped),history};
 }
@@ -44,8 +45,17 @@ export function authorizePart(global, before, after, admin) {
       fail(400,'validation_failed','검증 항목을 모두 해결한 후 제출·확정하세요.');
   }
   if(admin)return;
-  if(!equal({...before.department,status:newStatus},after.department))
+  const {request:oldRequest,...oldDepartment}=before.department;
+  const {request:newRequest,...newDepartment}=after.department;
+  if(!equal({...oldDepartment,status:newStatus},newDepartment))
     fail(403,'admin_required','과목·교과군 설정은 관리자 모드에서 변경하세요.');
+  if((oldRequest??'')!==(newRequest??'') && (global.requestsOpen!==true || oldStatus!=='draft'))
+    fail(403,'admin_required','교사 요청사항 작성이 허용되지 않았습니다.');
+  const teachers=new Map(before.teachers.map(t=>[t.id,t]));
+  if(before.teachers.length!==after.teachers.length || after.teachers.some(t=>!teachers.has(t.id)))
+    fail(403,'admin_required','교사 추가·삭제는 관리자 모드에서 변경하세요.');
+  if(after.teachers.some(t=>teachers.get(t.id).isLead!==t.isLead))
+    fail(403,'admin_required','부장 표시는 관리자 모드에서 변경하세요.');
   // Input users may redistribute legacy allocations or delete a teacher's subject row,
   // but may not create/change section plans, import metadata, or legacy hour totals.
   if(before.groups.length!==after.groups.length)fail(403,'admin_required','분반 설정은 관리자 모드에서 변경하세요.');

@@ -146,6 +146,10 @@ try{
   await frame.locator('#sendHoursBtn').click();
   assert.equal((await sameYearRequest).postDataJSON().data.sheets[0].grade,3);
   const hours=page.frameLocator('#course-pane iframe');
+  const openServerHours=async()=>{
+    await hours.getByRole('button',{name:'자료',exact:true}).click();
+    await hours.getByRole('menuitem',{name:'서버 분반배정',exact:true}).click();
+  };
   await hours.locator('.hours-import-dialog').waitFor();
   assert.match(await hours.locator('.hours-import-dialog').textContent(),/신규 가상 과목/);
   await clickMenu(page,page.locator('.admin-nav [data-tab=sectionAssignment]'));await idle();
@@ -189,9 +193,11 @@ try{
   await waitForTerm('2026학년도 2학기');
   assert.equal(await target.textContent(),'2026학년도 2학기');
   await clickMenu(page,page.locator('.admin-nav [data-tab=hours]'));
-  await hours.getByRole('button',{name:'서버 분반배정',exact:true}).click();
+  await openServerHours();
   await hours.locator('.hours-import-dialog').waitFor();
   assert.match(await hours.locator('.hours-import-dialog').textContent(),/신규 가상 과목/);
+  await hours.locator('.hours-import-dialog').getByRole('button',{name:'닫기',exact:true}).click();
+  await hours.getByRole('button',{name:'나가기',exact:true}).click();
   await clickMenu(page,page.locator('.admin-nav [data-tab=students]'));await idle();
   await page.getByRole('button',{name:'서버 분반배정',exact:true}).click();
   await page.locator('[data-assignment-preview]').waitFor();
@@ -736,7 +742,7 @@ try{
   await hours.locator('#hours-import-file').setInputFiles({name:'incomplete.json',mimeType:'application/json',buffer:json});
   await partialHoursDialog.getByText('미배정 3건 포함',{exact:true}).waitFor();
   await partialHoursDialog.getByRole('button',{name:'닫기',exact:true}).click();
-  await hours.getByRole('button',{name:'서버 분반배정',exact:true}).click();
+  await openServerHours();
   await partialHoursDialog.getByText('미배정 3건 포함',{exact:true}).waitFor();
   for(const name of [pairedTwo,pairedOne,omitted])await partialHoursDialog.getByLabel(name+' 교과군').fill('가상 미배정 교과군');
   await partialHoursDialog.getByRole('button',{name:'미리보기',exact:true}).click();

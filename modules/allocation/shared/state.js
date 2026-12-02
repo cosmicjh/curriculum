@@ -3,7 +3,10 @@ function same(a,b){
   let text;if(b&&typeof b==='object'){text=baselineTexts.get(b);if(text===undefined){text=JSON.stringify(b);baselineTexts.set(b,text);}}else text=JSON.stringify(b);
   return JSON.stringify(a)===text;
 }
-function globalPart(s){return {schemaVersion:1,uiVersion:3,school:s.school,source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};}
+function globalPart(s){
+  const {requestsOpen}=s;
+  return {schemaVersion:1,uiVersion:3,school:s.school,...(requestsOpen===undefined?{}:{requestsOpen}),source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};
+}
 const indexedStates=new WeakMap();
 function parts(s){
   let result=indexedStates.get(s);if(result)return result;

@@ -1,12 +1,12 @@
 import {currentFormModel,formReferences} from './print.js';
 import {storedZip} from './zip.js';
+import {cleanXml} from './xml.js';
 
 const main='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const relationships='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const packageNs='http://schemas.openxmlformats.org/package/2006';
 const spreadsheetType='application/vnd.openxmlformats-officedocument.spreadsheetml.';
 const xml=body=>'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body;
-const cleanXml=value=>String(value).replace(/[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu,'');
 const escape=value=>cleanXml(value).replace(/_(?=x[0-9a-f]{4}_)/gi,'_x005F_').replace(/[&<>"'\r]/g,ch=>({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;','\r':'&#13;'
 }[ch]));
