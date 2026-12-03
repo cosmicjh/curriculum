@@ -1,3 +1,4 @@
+import {assertWindowed,chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -16,7 +17,9 @@ assert((await h.mutation('saveAllocation',{board:fullBoard},admin.cookie)).ok);
 const base=await h.listen();let browser;const errors=[],steps=[],actions=[];await mkdir('test-results',{recursive:true});
 const step=async(name,fn)=>{await fn();steps.push(name);console.log('PASS '+name);};
 try{
- browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});const context=await browser.newContext({viewport:{width:1920,height:1080}}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/'))actions.push(new URL(r.url()).pathname.slice(5));});
+ browser=await chromium.launch({headless:true,channel:chromiumChannel});const context=await browser.newContext({viewport:{width:1920,height:1080}});
+ await disableFullscreen(context);
+ const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/'))actions.push(new URL(r.url()).pathname.slice(5));});
  await page.addInitScript(()=>window.addEventListener('beforeprint',event=>{
   if(window.captureAllocationPreview)event.stopImmediatePropagation();
  }));
@@ -74,13 +77,13 @@ try{
   await workbook.locator('#school-form input[name=name]').fill('가상 작성 중');
   const initialUrl=page.url();assert.equal(context.pages().length,1);
   await page.screenshot({path:'test-results/course-desktop.png',fullPage:true});
-  await workbook.getByRole('button',{name:'나가기',exact:true}).click();
+  await assertWindowed(page);
   await clickMenu(page,page.locator('[data-tab=students]'));await idle();
   assert(await page.locator('#course-pane').isHidden());
   await clickMenu(page,page.locator('[data-tab=hours]'));await idle();
   assert.equal(await workbook.locator('#school-form input[name=name]').inputValue(),'가상 작성 중');
   assert.equal(page.url(),initialUrl);
-  await workbook.getByRole('button',{name:'나가기',exact:true}).click();
+  await assertWindowed(page);
   await clickMenu(page,page.locator('[data-tab=allocation]'));await idle();
  });
  await step('admin edits a room without losing the draft when switching tabs',async()=>{
@@ -197,7 +200,7 @@ try{
   await button.locator('xpath=ancestor::td').getByText('1명',{exact:true}).waitFor();
  });
  await step('mobile search preserves all rooms and all grades print counts',async()=>{
-  await page.setViewportSize({width:390,height:844});await clickMenu(page,page.locator('[data-tab=allocation]'));await page.locator('.allocation-table').waitFor();await idle();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.locator('#allocation-query').fill('협력교사');assert.equal(await page.locator('.allocation-table thead th').count(),23);
+  await resizeViewport(page,{width:390,height:844});await clickMenu(page,page.locator('[data-tab=allocation]'));await page.locator('.allocation-table').waitFor();await idle();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.locator('#allocation-query').fill('협력교사');assert.equal(await page.locator('.allocation-table thead th').count(),23);
   assert.equal(await page.locator('.allocation-subject').first().evaluate(el=>getComputedStyle(el).minHeight),'44px');
   assert((await page.locator('.allocation-consigned').boundingBox()).height>=44);
   assert(await page.locator('.school-heading').evaluate(el=>{
@@ -225,7 +228,7 @@ try{
 
  });
  await step('a delayed successful roster is discarded after a hash navigation',async()=>{
-  await page.setViewportSize({width:1920,height:1080});
+  await resizeViewport(page,{width:1920,height:1080});
   await page.evaluate(()=>{
    const modal=document.querySelector('#modal'),open=modal.showModal;
    window.openedLateRoster=false;
@@ -289,7 +292,7 @@ try{
   await page.locator('[data-action=logout]').click();await idle();
  });
  await step('the index teacher route wraps a long subject like the original plain title at FHD',async()=>{
-  await page.setViewportSize({width:1920,height:1080});
+  await resizeViewport(page,{width:1920,height:1080});
   await login('teacher','index.html#/teacher');
   await page.evaluate(()=>document.fonts.ready);
   const subject=page.locator('.allocation-subject').filter({hasText:'기후변화와 지속가능한 세계'}).first();
@@ -590,10 +593,10 @@ try{
   for(const role of ['admin','teacher']){
    await page.locator('[data-action=logout]').click();await idle();
    await save();
-   await page.setViewportSize({width:1920,height:1080});
+   await resizeViewport(page,{width:1920,height:1080});
    await login(role);
    for(const width of [1920,1100]){
-    await page.setViewportSize({width,height:1080});
+    await resizeViewport(page,{width,height:1080});
     const cellWidth=await page.locator('.allocation-table thead th').first().evaluate(el=>el.getBoundingClientRect().width);
     assert(cellWidth<=73,`${role} ${width}px, three periods: ${cellWidth}px first column`);
    }
@@ -601,7 +604,7 @@ try{
    await page.locator('[data-alloc=refresh]').click();
    await page.locator('[data-allocation-block="D"] .allocation-times').waitFor();
    for(const width of [1920,1100,1000,700,390]){
-    await page.setViewportSize({width,height:width===390?844:1080});
+    await resizeViewport(page,{width,height:width===390?844:1080});
     await page.evaluate(()=>document.fonts.ready);
     const layouts=await page.locator('.allocation-times').evaluateAll(lists=>lists.map(list=>{
      const cell=list.closest('th').getBoundingClientRect(),rect=list.getBoundingClientRect();

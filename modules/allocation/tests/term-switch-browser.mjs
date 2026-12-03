@@ -1,3 +1,4 @@
+import {assertWindowed,chromiumChannel,disableFullscreen} from '../../../tests/browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -25,9 +26,10 @@ try{
   assert.deepEqual((await get('/term')).data,{term:'2026-1',activeTerm:'2026-2',archivedTerms:['2026-2','2026-1']});
 
   const origin=await h.listen();
-  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await chromium.launch({headless:true,channel:chromiumChannel});
   async function login(role){
     const context=await browser.newContext({viewport:{width:1440,height:1000}});
+    await disableFullscreen(context);
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     const page=await context.newPage();
     page.on('pageerror',error=>errors.push(error.message));
@@ -166,7 +168,7 @@ try{
 
   await frame.getByRole('button',{name:'학교 설정',exact:true}).click();
   await schoolName.fill('가상 미저장 설정 유지');
-  await frame.locator('[data-action=fullscreen]').click();
+  await assertWindowed(page);
   await clickMenu(page,page.locator('#sidebar [data-tab=settings]'));
   await page.getByText('새 학기 만들기',{exact:true}).click();
   await page.locator('#create-year').fill('2027');

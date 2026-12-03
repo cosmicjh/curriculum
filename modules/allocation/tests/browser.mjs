@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from '../../../tests/browser-viewport.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
@@ -28,10 +29,10 @@ async function step(name,fn){const start=performance.now();await fn();steps.push
 try{
   const url=await h.listen();
   const configureRoutes=async context=>{
-    await context.addInitScript(()=>{Object.defineProperty(document,'fullscreenEnabled',{value:false});});
+    await disableFullscreen(context);
     await context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
   };
-  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await chromium.launch({headless:true,channel:chromiumChannel});
   const context=await browser.newContext({hasTouch:true,viewport:{width:1440,height:1000}}),page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
   await configureRoutes(context);
@@ -390,7 +391,7 @@ try{
     const response=page.waitForResponse(r=>writeFor('/global',r));await button('save-sheet').click();
     assert.equal((await response).status(),200);await saved();
     await dataAction('refresh');await saved();assert.deepEqual(await order(),['d2','d1',third]);
-    await page.setViewportSize({width:390,height:844});
+    await resizeViewport(page,{width:390,height:844});
     const start=await tab('d2').boundingBox(),end=await tab('d1').boundingBox();
     const cdp=await context.newCDPSession(page);
     const point=box=>({x:box.x+box.width/2,y:box.y+box.height/2});
@@ -401,7 +402,7 @@ try{
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
       await frame.locator('[data-sheet]').first().and(tab('d1')).waitFor();
       assert.deepEqual(await order(),['d1','d2',third]);
-    }finally{await cdp.detach();await page.setViewportSize({width:1440,height:1000});}
+    }finally{await cdp.detach();await resizeViewport(page,{width:1440,height:1000});}
     await tab('d2').press('Alt+ArrowLeft');await saved();assert.deepEqual(await order(),['d2','d1',third]);
   });
   await step('교과군 이름을 더블클릭·F2·초점 이동으로 편집하고 잘못된 이름은 거부한다',async()=>{

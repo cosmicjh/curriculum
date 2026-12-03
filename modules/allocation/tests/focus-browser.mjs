@@ -1,3 +1,4 @@
+import {chromiumChannel,resizeViewport} from '../../../tests/browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
@@ -31,7 +32,7 @@ try{
   }
 
   const origin=await h.listen();
-  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await chromium.launch({headless:true,channel:chromiumChannel});
   const fullscreen=(page,active)=>page.waitForFunction(active=>
     Boolean(document.fullscreenElement)===active&&document.body.classList.contains('course-focus')===active,active);
   const menu=(page,tab)=>clickMenu(page,page.locator('#sidebar [data-tab="'+tab+'"]'));
@@ -258,7 +259,7 @@ try{
   const fallback=await login('teacher',true);
   await fullscreen(fallback.page,false);
   await action(fallback.frame,'fullscreen').waitFor({state:'hidden'});
-  await fallback.page.setViewportSize({width:390,height:844});
+  await resizeViewport(fallback.page,{width:390,height:844});
   await fallback.frame.waitForFunction(()=>innerWidth===390);
   const mobile=await fallback.frame.evaluate(()=>{
     const visible=el=>el.checkVisibility()&&el.getBoundingClientRect().width>0;

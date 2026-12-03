@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {readFile,mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -29,8 +30,9 @@ try{
   for(const path of ['/','/admin','/admin.html','/teacher.html','/assets/app.js']){
     const r=await fetch(base+path);assert(r.ok);assert.equal(r.headers.get('cross-origin-opener-policy'),null);assert.equal(r.headers.get('cross-origin-embedder-policy'),null);
   }
-  browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await chromium.launch({headless:true,channel:chromiumChannel});
   const page=await browser.newPage({viewport:{width:1440,height:960}}),errors=[],requests=[],wasmRequests=[];
+  await disableFullscreen(page);
   page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().includes('/api/'))requests.push(new URL(r.url()).pathname);if(r.url().endsWith('.wasm'))wasmRequests.push(r.url());});
   await page.goto(base+'/solver.html');assert.equal(new URL(page.url()).pathname,'/solver');assert.equal(await page.evaluate(()=>crossOriginIsolated),true);
   await page.locator('#login:visible').waitFor();await page.locator('#password').fill('1234');await page.locator('#login button').click();
@@ -55,7 +57,7 @@ try{
     assert.deepEqual(workbook.data[i].widths,expected[i].widths);
   }
   await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
-  await page.setViewportSize({width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
+  await resizeViewport(page,{width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
   await page.reload();await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#warm-run').inputValue(),'saved');assert.match(await page.locator('#warm-summary').innerText(),/100%/);assert(await page.locator('#login').isHidden());
   assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),'1');
   // Exercise the shipped fallback and pthread assets, even on Edge with JSPI.
