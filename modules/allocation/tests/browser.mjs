@@ -568,3 +568,4 @@ try{
 }finally{await browser?.close();await h.close();}
 
 await import('./focus-browser.mjs');
+await import('./fit-browser.mjs');
