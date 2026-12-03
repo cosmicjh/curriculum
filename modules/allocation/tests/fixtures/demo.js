@@ -13,8 +13,8 @@ export function demoState(){
   }
   return C.assertState(state);
 }
-export function demoSeed(){
-  const state=demoState(),quote=x=>"'"+JSON.stringify(x).replaceAll("'","''")+"'";
+export function demoSeed(state=demoState()){
+  const quote=x=>"'"+JSON.stringify(x).replaceAll("'","''")+"'";
   return 'DELETE FROM sheets;\nUPDATE workspace SET payload='+quote(S.globalPart(state))+', revision=1 WHERE id=1;\n'+state.departments.map(d=>{const part=S.departmentPart(state,d.id),hash=createHash('sha256').update(S.identityKey(part)).digest('hex');return 'INSERT INTO sheets(id,payload,identity_hash) VALUES (\''+d.id+'\','+quote(part)+',\''+hash+'\');';}).join('\n')+'\n';
 }
 export function hoursFixture(){return {format:'school-course-hours',schemaVersion:1,hoursUnit:'weekly-periods',includesStudentData:false,exportedAt:'2026-10-29T00:00:00Z',source:{toolVersion:'19'},sheets:[{sheetId:'virtual-sheet',sourceSheetName:'가상배정',grade:2,academicYear:2026,semester:1,validation:{complete:true,hardConstraintsPassed:true,coupledCohortsPassed:true},courses:[{courseId:'virtual-course',courseName:'가상추가 과목',subjectGroup:'korean',credits:3,weeklyHours:3,sectionCount:1,totalWeeklyHours:3,sections:[{sectionId:'virtual-section',sectionCode:'A',timeBlock:'A',weeklyHours:3}]}],coupledCohorts:[]}]};}

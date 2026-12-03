@@ -41,12 +41,19 @@ function wrapReference(value,width,size){
 }
 
 function currentFormModel(state,deptId,unsaved=false){
-  const model=blankFormModel(state,deptId),extraNotes=[],teachers=C.teachersOf(state,deptId).map((teacher,ti)=>{
+  const model=blankFormModel(state,deptId),extraNotes=[],departmentTeachers=C.teachersOf(state,deptId);
+  const allocationsByTeacher=new Map(departmentTeachers.map(teacher=>[teacher.id,new Map()]));
+  for(const {teacherId,sectionId,hours} of state.assignments){
+    const allocations=allocationsByTeacher.get(teacherId);
+    if(allocations)allocations.set(sectionId,(allocations.get(sectionId)??0)+hours);
+  }
+  const teachers=departmentTeachers.map((teacher,ti)=>{
+    const assignments=allocationsByTeacher.get(teacher.id);
     const rows=C.teacherRows(state,teacher.id).map(row=>{
       const course=state.courses.find(c=>c.id===row.courseId),groups=course?C.groupsOf(state,course.id):[];
       const values=model.columns.map(column=>{
         const group=groups.find(g=>g.label===column.label);if(!group)return {hours:null,split:false,pending:false,unavailable:true};
-        const allocations=group.slots.map(slot=>({label:slot.label,hours:C.sum(state.assignments.filter(a=>a.teacherId===teacher.id&&a.sectionId===slot.id).map(a=>a.hours))})).filter(a=>a.hours);
+        const allocations=group.slots.map(slot=>({label:slot.label,hours:assignments.get(slot.id)||0})).filter(a=>a.hours);
         const pending=C.sum(group.legacy.filter(a=>a.teacherId===teacher.id).map(a=>a.hours)),hours=C.sum(allocations.map(a=>a.hours))+pending,split=C.isSplitGroup(group);
         if(hours&&split)extraNotes.push(`${C.teacherLabel(teacher,ti)} · ${course.name} (${course.grade}학년) ${group.label}: ${pending?pending+'시간 (실제 분반 미지정)':allocations.map(a=>a.label+' '+a.hours+'시간').join(' + ')}`);
         else if(pending)extraNotes.push(`${C.teacherLabel(teacher,ti)} · ${course.name} ${group.label}: ${pending}시간 (실제 분반 미지정)`);

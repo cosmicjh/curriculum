@@ -71,9 +71,10 @@ try{
       const rect=selector=>document.querySelector(selector).getBoundingClientRect();
       const first=rect('.plan-table .sticky-teacher'),second=rect('.plan-table .sticky-subject');
       const name=rect('.teacher-identity input'),handle=rect('.teacher-identity .row-drag-handle');
+      const classWidth=rect('.plan-table col.class-width').width;
       const teacherSection=rect('.sheet-scroll'),request=rect('#department-request');
       const courseSelect=rect('.teacher-course-control:has([data-action=new-teacher-subject]):has(.course-delete) select');
-      return {toolbar:rect('.plan-table thead').top,frozen:second.right-first.left,courseSelectWidth:courseSelect.width,
+      return {toolbar:rect('.plan-table thead').top,frozen:second.right-first.left,classWidth,courseSelectWidth:courseSelect.width,
         sameLine:handle.right<=name.left&&Math.abs((handle.top+handle.bottom)-(name.top+name.bottom))<2,
         addLast:[...document.querySelectorAll('[data-action=new-teacher-subject]')].every(button=>
           button.closest('td')?.matches('.teacher-subject-cell')&&
@@ -81,6 +82,7 @@ try{
         requestBelow:request.top>=teacherSection.bottom,requestRight:request.right};
     });
     assert(layout.toolbar<=48,JSON.stringify(layout));
+    assert.equal(layout.classWidth,36);
     if(admin)assert.equal(layout.frozen,316);
     else{
       assert(layout.frozen<=230,JSON.stringify(layout));

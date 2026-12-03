@@ -2,10 +2,10 @@ import {harness} from '../../../tests/harness.mjs';
 import Core from '../../../src/core.js';
 import {demoSeed} from './fixtures/demo.js';
 
-export async function createHarness(){
+export async function createHarness(state){
  const h=await harness({course:true});
  try{
-  for(const statement of demoSeed().trim().split(/;\s*/).filter(Boolean)){
+  for(const statement of demoSeed(state).trim().split(/;\s*/).filter(Boolean)){
    await h.sql(statement.replace(/\b(FROM|INTO|UPDATE) (workspace|sheets)\b/g,'$1 ca_$2'));
   }
   const admin=await h.login();
