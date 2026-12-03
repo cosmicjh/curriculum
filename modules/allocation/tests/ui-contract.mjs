@@ -1,3 +1,4 @@
+import {resizeViewport} from '../../../tests/browser-viewport.mjs';
 import assert from 'node:assert/strict';
 
 // Sheet tabs retain their active underline; every button has transparent paint.
@@ -5,7 +6,7 @@ import assert from 'node:assert/strict';
 export async function checkUi(page,name,directory,frame=page){
   const original=page.viewportSize();
   for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
-    await page.setViewportSize(viewport);
+    await resizeViewport(page,viewport);
     await frame.waitForFunction(width=>innerWidth<width+1,viewport.width);
     const result=await frame.evaluate(embedded=>{
       const fontPattern=embedded?/^"Timetable UI", "Pretendard Variable"/:/^"?Pretendard/;
@@ -32,5 +33,5 @@ export async function checkUi(page,name,directory,frame=page){
     assert.deepEqual(result.escaped,[],`${name} controls overflow`);
     await page.screenshot({path:`${directory}/ui-${name}-${viewport.width}.png`,fullPage:true,animations:'disabled'});
   }
-  await page.setViewportSize(original);
+  await resizeViewport(page,original);
 }

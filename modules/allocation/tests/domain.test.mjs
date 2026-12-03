@@ -7,6 +7,7 @@ import * as S from '../shared/state.js';
 import * as H from '../shared/hours-import.js';
 import * as P from '../shared/print.js';
 import * as Reset from '../shared/reset.js';
+import {assemble} from '../server/validation.js';
 import {demoState,hoursFixture} from './fixtures/demo.js';
 
 test('timetable transfer exports confirmed moving sections with semester and teacher hours',()=>{
@@ -98,4 +99,51 @@ test('section import without a grade uses the file hours',()=>{
   file.sheets[0].courses[0].courseName=state.courses[0].name;
   state.courses[0].baseHours=4;
   assert.equal(H.defaults(H.parse(file),state).sheets[0].courses[0].hours,3);
+});
+
+test('optional request fields validate and round-trip with older backups',()=>{
+  const legacy=demoState(),copy=C.assertState(JSON.parse(JSON.stringify(legacy)));
+  const global=S.globalPart(copy);
+  assert(!Object.hasOwn(global,'requestsOpen'));
+  assert.deepEqual(assemble(global,[...S.parts(copy).values()]),legacy);
+  assert(!Object.hasOwn(copy.departments[0],'request'));
+  for(const value of [null,'true',1]){
+    const invalid={...legacy,requestsOpen:value};
+    assert.throws(()=>C.assertState(invalid),/체크 값/);
+  }
+  for(const value of [null,2000,'가'.repeat(2001)]){
+    const invalid=C.clone(legacy);invalid.departments[0].request=value;
+    assert.throws(()=>C.assertState(invalid),/2,000자 이하/);
+  }
+  copy.requestsOpen=true;copy.departments[0].request='가'.repeat(2000);
+  const updated=C.assertState(JSON.parse(JSON.stringify(copy)));
+  assert.equal(S.globalPart(updated).requestsOpen,true);
+  assert.equal(S.departmentPart(updated,'d1').department.request,copy.departments[0].request);
+});
+
+test('requests appear in the filled print model while blank forms and transfer formats omit them',()=>{
+  const state=demoState(),request='가상 요청 <검토>\n'+'가'.repeat(1900);
+  state.departments[0].request=request;
+  state.departments[0].status='locked';
+  assert.match(P.currentFormSvg(state,'d1'),/참고사항[\s\S]*요청사항: 가상 요청 &lt;검토&gt;/);
+  assert.equal((P.currentFormSvg(state,'d1').match(/가{3,}/g)||[]).join('').length,1900);
+  assert.doesNotMatch(P.blankFormSvg(state,'d1'),/요청사항|가상 요청/);
+  assert.doesNotMatch(C.csv(state,'d1'),/가상 요청/);
+  assert.doesNotMatch(JSON.stringify(C.timetableTransfer(state)),/가상 요청/);
+});
+
+test('filled print continues reference lines on full-size pages in at least 7 pt',()=>{
+  const state=demoState();
+  state.departments[0].request=Array.from({length:50},(_,index)=>'가상 확인 항목 '+(index+1)).join('\n');
+  const pages=P.currentFormSvg(C.assertState(state),'d1').match(/<svg[\s\S]*?<\/svg>/g);
+  assert.equal(pages.length,2);
+  assert.match(pages[0],/개설 과목/);
+  assert.doesNotMatch(pages[0],/가상 확인 항목 50/);
+  assert.match(pages[1],/가상 확인 항목 50/);
+  const lines=pages.flatMap(page=>{
+    assert.match(page,/viewBox="0 0 2810 1900" width="281mm" height="190mm"/);
+    return [...page.matchAll(/font-size="([^"]+)"[^>]*>(?:요청사항: )?가상 확인 항목 (\d+)<\/text>/g)];
+  });
+  assert.deepEqual(lines.map(match=>Number(match[2])),Array.from({length:50},(_,index)=>index+1));
+  assert(lines.every(match=>Number(match[1])*0.1*72/25.4>=7));
 });

@@ -26,7 +26,7 @@ test('independent departments save concurrently',async()=>{
   const results=await Promise.all([h.api('/sheets/d1','PUT',a,input),h.api('/sheets/d2','PUT',b,input)]);assert.deepEqual(results.map(r=>r.status),[200,200]);
 });
 test('simultaneous delivery of the same operation advances the version once',async()=>{
-  const a=await sheet();a.part.teachers[0].isLead=true;
+  const a=await sheet();a.part.teachers[0].name='가상동일작업';
   const results=await Promise.all([h.api('/sheets/d1','PUT',a,input),h.api('/sheets/d1','PUT',a,input)]);
   assert.deepEqual(results.map(r=>r.status),[200,200]);assert.equal(results[0].data.revision,results[1].data.revision);
   assert.equal((await sheet()).revision,a.revision+1);
@@ -38,7 +38,7 @@ test('server rejects unauthorized structure changes and invalid hours',async()=>
 });
 test('IDs cannot collide with another department even in a valid local document',async()=>{
   const a=await sheet();a.part.teachers[0].id='teacher-d2';a.part.assignments.forEach(row=>row.teacherId='teacher-d2');
-  assert.equal((await h.api('/sheets/d1','PUT',a,input)).status,400);assert.equal((await sheet()).revision,a.revision);
+  assert.equal((await h.api('/sheets/d1','PUT',a,admin)).status,400);assert.equal((await sheet()).revision,a.revision);
   const b=await sheet();b.part.groups[0].id='group-d2';assert.equal((await h.api('/sheets/d1','PUT',b,admin)).status,400);
 });
 test('submission locks editing; only an administrator can reopen',async()=>{
@@ -80,7 +80,7 @@ test('competing global creations never leave an orphan department',async()=>{
   assert.equal(latest.parts.length,w.parts.length+1);assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM ca_sheets').first()).n,latest.parts.length);
 });
 test('global write guard rejects a sheet snapshot that changed after validation',async()=>{
-  const a=await sheet();a.part.teachers[0].isLead=!a.part.teachers[0].isLead;assert.equal((await h.api('/sheets/d1','PUT',a,input)).status,200);
+  const a=await sheet();a.part.teachers[0].name='가상가드변경';assert.equal((await h.api('/sheets/d1','PUT',a,input)).status,200);
   await assert.rejects(h.db.prepare("INSERT INTO ca_write_guards(id,sheet_revisions,token_hash,checked_at) VALUES (?,?,'',0)").bind('virtual-stale-guard',JSON.stringify({d1:a.revision})).run(),/sheet_conflict/);
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM ca_write_guards').first()).n,0);
 });
@@ -91,6 +91,75 @@ test('input mode can map original names and resolve legacy allocations',async()=
   assert.equal((await h.api('/sheets/d1','PUT',data,input)).status,200);
   data=await sheet();state=assemble(global,[data.part]);C.rebuildGroup(state,'group-d1',2,3);data.part=S.departmentPart(state,'d1');assert.equal((await h.api('/sheets/d1','PUT',data,admin)).status,200);
   data=await sheet();state=assemble(global,[data.part]);const group=state.groups[0];C.resolvePool(state,group.id,[{teacherId:'teacher-d1',sectionId:group.slots[0].id,hours:1},{teacherId:'teacher-d1',sectionId:group.slots[1].id,hours:2}]);data.part=S.departmentPart(state,'d1');assert.equal((await h.api('/sheets/d1','PUT',data,input)).status,200);
+});
+test('input users can reorder and edit teachers but cannot change the teacher roster or lead flags',async()=>{
+  const put=(data,cookie=input)=>h.api('/sheets/d1','PUT',data,cookie);
+  const add=await sheet();
+  const extra={...add.part.teachers[0],id:'virtual-extra-teacher',name:'가상 추가 교사',rows:[]};
+  add.part.teachers.push(extra);
+  const denied=await put(add);
+  assert.equal(denied.status,403);assert.equal(denied.code,'admin_required');
+  assert.equal((await put(add,admin)).status,200);
+
+  for(const modify of [part=>part.teachers.pop(),part=>part.teachers[1].id='virtual-replaced-teacher',part=>part.teachers[0].isLead=!part.teachers[0].isLead]){
+    const data=await sheet();modify(data.part);
+    const result=await put(data);
+    assert.equal(result.status,403);assert.equal(result.code,'admin_required');
+    assert.equal((await sheet()).revision,data.revision);
+  }
+  const data=await sheet();
+  data.part.teachers.reverse();
+  data.part.teachers[0].name='가상 이름 편집';
+  data.part.teachers[0].rows=[{id:'virtual-extra-row',courseId:'course-d1'}];
+  assert.equal((await put(data)).status,200);
+  assert.deepEqual((await sheet()).part.teachers,data.part.teachers);
+  const remove=await sheet();remove.part.teachers.shift();
+  assert.equal((await put(remove,admin)).status,200);
+});
+test('input users can save a teacher name and an empty request when requests are closed',async()=>{
+  const {global}=(await h.api('/workspace','GET',{},admin)).data;
+  assert.notEqual(global.requestsOpen,true);
+  const data=await sheet();
+  assert(!Object.hasOwn(data.part.department,'request'));
+  data.part.department.request='';
+  data.part.teachers[0].name='가상 빈 요청 이름 수정';
+  assert.equal((await h.api('/sheets/d1','PUT',data,input)).status,200);
+  assert.deepEqual((await sheet()).part,data.part);
+});
+test('request permission follows the saved school setting and draft status',async()=>{
+  const put=(data,cookie=input)=>h.api('/sheets/d2','PUT',data,cookie);
+  const setting=async requestsOpen=>{
+    const {global,globalRevision}=(await h.api('/workspace','GET',{},admin)).data;
+    return {global:{...global,requestsOpen},revision:globalRevision,newSheets:[],operationId:op()};
+  };
+  const closed=await sheet('d2');closed.part.department.request='가상 요청';
+  let result=await put(closed);assert.equal(result.status,403);assert.equal(result.code,'admin_required');
+  const open=await setting(true);
+  assert.equal((await h.api('/global','PUT',open,input)).status,403);
+  assert.equal((await h.api('/global','PUT',await setting('true'),admin)).status,400);
+  assert.equal((await h.api('/global','PUT',open,admin)).status,200);
+  assert.equal((await put(closed)).status,409);
+  const invalid=await sheet('d2');invalid.part.department.request='가'.repeat(2001);
+  assert.equal((await put(invalid)).status,400);
+  const other=await sheet('d2');other.part.department.note='가상 위조';other.part.department.request='가상 요청';
+  result=await put(other);assert.equal(result.status,403);assert.equal(result.code,'admin_required');
+  const allowed=await sheet('d2');allowed.part.department.request='가'.repeat(2000);
+  assert.equal((await put(allowed)).status,200);
+  assert.equal((await sheet('d2')).part.department.request,allowed.part.department.request);
+  for(const status of ['submitted','locked']){
+    const transition=await sheet('d2');transition.part.department.status=status;
+    assert.equal((await put(transition,admin)).status,200);
+    for(const role of [input,admin]){
+      const edit=await sheet('d2');edit.part.department.request='가상 잠금 편집';
+      result=await put(edit,role);assert.equal(result.status,403);assert.equal(result.code,'sheet_locked');
+    }
+  }
+  const reopened=await sheet('d2');reopened.part.department.status='draft';
+  assert.equal((await put(reopened,admin)).status,200);
+  assert.equal((await h.api('/global','PUT',await setting(false),admin)).status,200);
+  const disabled=await sheet('d2');disabled.part.department.request='가상 닫힌 요청';
+  result=await put(disabled);assert.equal(result.status,403);assert.equal(result.code,'admin_required');
+  assert.equal((await put(disabled,admin)).status,200);
 });
 test('oversized department documents are rejected before database writes',async()=>{
   const data=await sheet();data.part.department.note='x'.repeat(1500001);assert.equal((await h.api('/sheets/d1','PUT',data,admin)).status,413);assert.equal((await sheet()).revision,data.revision);

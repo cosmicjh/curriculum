@@ -134,7 +134,41 @@
     renderImportPreview(preview);
   }
   function courseNotice(message){openDialog(modalHead('시수배당표')+'<p>'+esc(message)+'</p><div class="form-footer"><button data-action="close-modal">확인</button></div>');}
-  function hideCourse(){coursePane.hidden=true;document.body.classList.remove('course-workspace');}
+  let courseFullscreenWanted=false,courseFullscreenUnavailable=false;
+  const courseIsFullscreen=()=>document.fullscreenElement===document.documentElement;
+  const visibleCourseFrame=()=>coursePane.hidden?null:[...courseFrames.values()].find(frame=>!frame.hidden);
+  function courseFullscreenState(){
+    return {active:courseIsFullscreen()&&!coursePane.hidden,available:!courseFullscreenUnavailable&&document.fullscreenEnabled&&typeof document.documentElement.requestFullscreen==='function'};
+  }
+  function syncCourseFullscreen(){
+    const status=courseFullscreenState();
+    document.body.classList.toggle('course-focus',status.active);
+    visibleCourseFrame()?.contentWindow?.setCourseFullscreen?.(status);
+  }
+  async function enterCourseFullscreen(){
+    if(courseIsFullscreen()||courseFullscreenWanted||!courseFullscreenState().available)return;
+    courseFullscreenWanted=true;
+    try{
+      await document.documentElement.requestFullscreen();
+      if(!courseFullscreenWanted)await exitCourseFullscreen();
+    }catch{courseFullscreenUnavailable=true;}
+    finally{courseFullscreenWanted=false;syncCourseFullscreen();}
+  }
+  async function exitCourseFullscreen(){
+    courseFullscreenWanted=false;
+    if(courseIsFullscreen())try{await document.exitFullscreen();}catch{}
+  }
+  document.addEventListener('fullscreenchange',syncCourseFullscreen);
+  window.getCourseFullscreen=source=>visibleCourseFrame()?.contentWindow===source?courseFullscreenState():null;
+  window.toggleCourseFullscreen=source=>{
+    if(visibleCourseFrame()?.contentWindow!==source)return;
+    if(courseIsFullscreen())void exitCourseFullscreen();
+    else void enterCourseFullscreen();
+  };
+  function hideCourse(){
+    coursePane.hidden=true;document.body.classList.remove('course-workspace');
+    syncCourseFullscreen();void exitCourseFullscreen();
+  }
   function discardCourseFrames(keep=null){
     for(const [role,frame] of courseFrames)if(frame!==keep){frame.remove();courseFrames.delete(role);}
     if(!keep)suspendedCourse=null;
@@ -175,7 +209,7 @@
       courseFrames.set(role,frame);coursePane.append(frame);
     }
     for(const item of courseFrames.values())item.hidden=item!==frame;
-    coursePane.hidden=false;document.body.classList.add('course-workspace');
+    coursePane.hidden=false;document.body.classList.add('course-workspace');syncCourseFullscreen();
   }
   window.courseAllocationRequest=async(source,path,method,data)=>{
     const role=[...courseFrames].find(([,frame])=>frame.contentWindow===source)?.[0];
@@ -334,7 +368,7 @@
     $('#header').innerHTML=TTNavigation.opener()+'<div class="school-heading"><span class="brand"><span class="school-name">'+esc(school)+'</span><span class="compact-program-title">'+TTNavigation.title+'</span></span>'+term+'</div><div class="top-actions">'+(state.route!=='home'&&!token(state.route)?'<a class="quiet" href="'+href('home')+'">처음</a>':'')+(roles[state.route]&&token(state.route)?'<button class="quiet" data-action="logout">로그아웃</button>':'')+'</div>';TTNavigation.sync();
   }
   function head(title,actions=''){return '<div class="view-head"><div>'+(title?'<h1>'+esc(title)+'</h1>':'')+'</div>'+actions+'</div>';}
-  function showScreen(html,workspace=false){if(!allocationPrint?.started)clearAllocationPrint();hideCourse();sectionPane.hidden=true;document.body.classList.remove('section-assignment-workspace');app.innerHTML=html;document.body.classList.toggle('workspace',workspace);}
+  function showScreen(html,workspace=false,keepCourse=false){if(!allocationPrint?.started)clearAllocationPrint();if(!keepCourse)hideCourse();sectionPane.hidden=true;document.body.classList.remove('section-assignment-workspace');app.innerHTML=html;document.body.classList.toggle('workspace',workspace);}
   function syncLoginPassword(role){
     const password=$('#password'),student=role==='student';
     password.closest('.field').hidden=student;
@@ -393,7 +427,7 @@
     if(state.teacherTab==='classSwap')html+='<div id="teacher-swap"></div>';
     if(state.teacherTab==='allocation')html+='<div id="teacher-allocation"></div>';
     if(state.teacherTab==='studyroom')html+='<div id="teacher-studyroom"></div>';
-    showScreen(html+'</div>',true);if(state.teacherTab==='classSwap'){$('#teacher-swap').append(swapPane);swapPane.hidden=false;app.classList.add('teacher-tools');run(()=>showSwap('teacher',swapPane));}else hideSwap();if(state.teacherTab==='allocation')run(()=>showAllocation($('#teacher-allocation'),'teacher'));if(state.teacherTab==='studyroom')run(()=>showStudyroom($('#teacher-studyroom'),'teacher'));if(state.teacherTab==='hours')showCourse('teacher');
+    showScreen(html+'</div>',true,state.teacherTab==='hours');if(state.teacherTab==='classSwap'){$('#teacher-swap').append(swapPane);swapPane.hidden=false;app.classList.add('teacher-tools');run(()=>showSwap('teacher',swapPane));}else hideSwap();if(state.teacherTab==='allocation')run(()=>showAllocation($('#teacher-allocation'),'teacher'));if(state.teacherTab==='studyroom')run(()=>showStudyroom($('#teacher-studyroom'),'teacher'));if(state.teacherTab==='hours')showCourse('teacher');
   }
   async function ensureClassCatalog(){
     const {meta}=state.teacherBoot,key=meta.revisions.schedule;
@@ -477,7 +511,7 @@
     if(state.adminTab==='studyroom'&&!state.admin.meta.features?.studyroom)state.adminTab='sectionAssignment';
     useMeta(state.admin.meta);await ensureAdminTab(state.adminTab);renderAdmin();
   }
-  function renderAdmin(){if(!token('admin')){renderLogin('admin');return;}if(TTApi.isCrossOrigin)try{sessionStorage.setItem(adminLastModuleKey,state.adminTab);}catch{}const tabs=[studentMenu,['sectionAssignment','분반배정'],['students','학생'],['hours','시수배당표'],['timetable','시간표'],['allocation','이동수업 배치표'],['classSwap','결보강'],...(state.admin.meta.features?.studyroom?[['studyroom','스터디룸']]:[]),['settings','설정']];TTNavigation.render(tabs,'admin',['links','imports','sections'].includes(state.adminTab)?'settings':state.adminTab);showScreen(head('',[studentMenu[0],'sectionAssignment','allocation','hours'].includes(state.adminTab)?'':'<button data-action="refresh-admin">새로고침</button>')+'<div class="admin-layout"><div id="admin-content" class="admin-content"></div></div>',true);renderAdminContent();}
+  function renderAdmin(){if(!token('admin')){renderLogin('admin');return;}if(TTApi.isCrossOrigin)try{sessionStorage.setItem(adminLastModuleKey,state.adminTab);}catch{}const tabs=[studentMenu,['sectionAssignment','분반배정'],['students','학생'],['hours','시수배당표'],['timetable','시간표'],['allocation','이동수업 배치표'],['classSwap','결보강'],...(state.admin.meta.features?.studyroom?[['studyroom','스터디룸']]:[]),['settings','설정']];TTNavigation.render(tabs,'admin',['links','imports','sections'].includes(state.adminTab)?'settings':state.adminTab);showScreen(head('',[studentMenu[0],'sectionAssignment','allocation','hours'].includes(state.adminTab)?'':'<button data-action="refresh-admin">새로고침</button>')+'<div class="admin-layout"><div id="admin-content" class="admin-content"></div></div>',true,state.adminTab==='hours');renderAdminContent();}
   function renderAdminContent(){const root=$('#admin-content');if(!root||!state.admin)return;if(state.adminTab===studentMenu[0]){root.innerHTML=studentContent();return;}if(state.adminTab==='sectionAssignment')showSectionAssignment();if(state.adminTab==='hours')showCourse('admin');if(state.adminTab==='timetable')renderSolver(root);if(state.adminTab==='allocation')run(()=>showAllocation(root,'admin'));if(state.adminTab==='classSwap')run(()=>showSwap('admin',root));if(state.adminTab==='studyroom')run(()=>showStudyroom(root,'admin'));if(state.adminTab==='students')renderStudents(root);if(state.adminTab==='sections')renderSections(root);if(state.adminTab==='imports')renderImports(root);if(state.adminTab==='links')renderLinks(root);if(state.adminTab==='settings')renderSettings(root);
     if(['settings','links','imports','sections'].includes(state.adminTab)){
       const nav=document.createElement('nav');nav.className='tabs settings-nav';nav.setAttribute('aria-label','설정 메뉴');
@@ -734,8 +768,20 @@
         break;
       }
       case 'student-tab':renderStudent();break;
-      case 'teacher-tab':if(el.dataset.tab==='hours'&&!state.teacherBoot.meta.settings.courseAllocationTeachers){courseNotice('관리자 설정에서 시수배당표 사용을 허용한 뒤 열 수 있습니다.');return;}if(el.dataset.tab==='roster')await ensureClassCatalog();state.teacherTab=el.dataset.tab;renderTeacher();break;
-      case 'admin-tab':state.adminTab=el.dataset.tab==='term-settings'?'settings':el.dataset.tab;if(state.admin.reloadAfterSwap){await loadAdmin();delete state.admin.reloadAfterSwap;}else{await ensureAdminTab(state.adminTab);renderAdmin();}break;
+      case 'teacher-tab':if(el.dataset.tab==='hours'&&!state.teacherBoot.meta.settings.courseAllocationTeachers){courseNotice('관리자 설정에서 시수배당표 사용을 허용한 뒤 열 수 있습니다.');return;}if(el.dataset.tab==='hours')void enterCourseFullscreen();if(el.dataset.tab==='roster')await ensureClassCatalog();state.teacherTab=el.dataset.tab;renderTeacher();break;
+      case 'admin-tab':{
+        const hours=el.dataset.tab==='hours';
+        if(hours)void enterCourseFullscreen();
+        state.adminTab=el.dataset.tab==='term-settings'?'settings':el.dataset.tab;
+        try{
+          if(state.admin.reloadAfterSwap){await loadAdmin();delete state.admin.reloadAfterSwap;}
+          else{await ensureAdminTab(state.adminTab);renderAdmin();}
+        }catch(error){
+          if(hours&&coursePane.hidden)void exitCourseFullscreen();
+          throw error;
+        }
+        break;
+      }
       case 'export-solver':{if(state.route!=='admin'||!token('admin')||state.adminTab!=='timetable')return;const result=state.admin?.solver;if(!result?.model||result.errors.length)return;download(new Blob([JSON.stringify(result.model,null,2)],{type:'application/json'}),'시간표_솔버모델_'+result.model.source.term+'.json');break;}
       case 'refresh-admin':await loadAdmin(true);toast('새로고침했습니다.');break;
       case 'course-transfer':await previewCourseTransfer();break;

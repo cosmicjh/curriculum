@@ -1,3 +1,4 @@
+import {assertWindowed,chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -21,8 +22,9 @@ try{
   assert((await h.mutation('restore',{backup:backup()},admin.cookie)).ok);
   const course=(path,method='GET',data={})=>h.api('courseWorkspace',{role:'admin',path,method,data},admin.cookie);
   const base=await h.listen();
-  browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await chromium.launch({headless:true,channel:chromiumChannel});
   const page=await browser.newPage({viewport:{width:1440,height:960}}),requests=[],errors=[];
+  await disableFullscreen(page);
   page.on('request',request=>requests.push(new URL(request.url()).pathname));
   page.on('pageerror',error=>errors.push(error.message));
   const idle=()=>page.waitForFunction(()=>document.body.dataset.loading==='false');
@@ -119,7 +121,7 @@ try{
   await switchAssignment('2026','2','desktop');
   assert(await platform.isHidden());
   console.log('PASS section assignment defaults to allocation term and shows only a differing operating term');
-  await page.setViewportSize({width:390,height:844});
+  await resizeViewport(page,{width:390,height:844});
   await page.screenshot({path:'test-results/section-assignment-mobile.png',fullPage:true});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await frame.locator('#runBtn').evaluate(button=>button.addEventListener('click',()=>{
@@ -146,6 +148,10 @@ try{
   await frame.locator('#sendHoursBtn').click();
   assert.equal((await sameYearRequest).postDataJSON().data.sheets[0].grade,3);
   const hours=page.frameLocator('#course-pane iframe');
+  const openServerHours=async()=>{
+    await hours.getByRole('button',{name:'자료',exact:true}).click();
+    await hours.getByRole('menuitem',{name:'서버 분반배정',exact:true}).click();
+  };
   await hours.locator('.hours-import-dialog').waitFor();
   assert.match(await hours.locator('.hours-import-dialog').textContent(),/신규 가상 과목/);
   await clickMenu(page,page.locator('.admin-nav [data-tab=sectionAssignment]'));await idle();
@@ -189,9 +195,11 @@ try{
   await waitForTerm('2026학년도 2학기');
   assert.equal(await target.textContent(),'2026학년도 2학기');
   await clickMenu(page,page.locator('.admin-nav [data-tab=hours]'));
-  await hours.getByRole('button',{name:'서버 분반배정',exact:true}).click();
+  await openServerHours();
   await hours.locator('.hours-import-dialog').waitFor();
   assert.match(await hours.locator('.hours-import-dialog').textContent(),/신규 가상 과목/);
+  await hours.locator('.hours-import-dialog').getByRole('button',{name:'닫기',exact:true}).click();
+  await assertWindowed(page);
   await clickMenu(page,page.locator('.admin-nav [data-tab=students]'));await idle();
   await page.getByRole('button',{name:'서버 분반배정',exact:true}).click();
   await page.locator('[data-assignment-preview]').waitFor();
@@ -353,10 +361,10 @@ try{
   await file.waitFor();
   const previewMapping=page.getByRole('button',{name:'미리보기',exact:true});
   assert(await file.evaluate(el=>el===document.activeElement));
-  await page.setViewportSize({width:1440,height:960});
+  await resizeViewport(page,{width:1440,height:960});
   assert(await previewMapping.evaluate(button=>button.getBoundingClientRect().height>=32));
   await page.screenshot({path:'test-results/promotion-mapping-desktop.png'});
-  await page.setViewportSize({width:390,height:844});
+  await resizeViewport(page,{width:390,height:844});
   assert(await previewMapping.evaluate(button=>button.getBoundingClientRect().height>=44));
   await file.setInputFiles({name:'oversize.csv',mimeType:'text/csv',buffer:Buffer.alloc(5*1024*1024+1)});
   await previewMapping.press('Enter');
@@ -524,7 +532,7 @@ try{
 
     await page.locator('#toast').waitFor({state:'hidden'});
     for(const [width,height] of [[1440,32],[390,44]]){
-      await page.setViewportSize({width,height:844});
+      await resizeViewport(page,{width,height:844});
       assert(await follow.evaluate((el,min)=>[el,el.parentElement].every(item=>item.getBoundingClientRect().height>=min),height));
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       assert(await followCard.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -677,7 +685,7 @@ try{
   assert((await candidate.locator('option').first().isDisabled()));
   for(const control of [hoursJson,send,preview])assert(await control.isDisabled());
   for(const [width,height] of [[1440,32],[390,44]]){
-    await page.setViewportSize({width,height:844});
+    await resizeViewport(page,{width,height:844});
     for(const control of [includeIncomplete,hoursJson,send,preview]){
       assert(await control.evaluate((el,min)=>el.getBoundingClientRect().height>=min,height));
     }
@@ -736,7 +744,7 @@ try{
   await hours.locator('#hours-import-file').setInputFiles({name:'incomplete.json',mimeType:'application/json',buffer:json});
   await partialHoursDialog.getByText('미배정 3건 포함',{exact:true}).waitFor();
   await partialHoursDialog.getByRole('button',{name:'닫기',exact:true}).click();
-  await hours.getByRole('button',{name:'서버 분반배정',exact:true}).click();
+  await openServerHours();
   await partialHoursDialog.getByText('미배정 3건 포함',{exact:true}).waitFor();
   for(const name of [pairedTwo,pairedOne,omitted])await partialHoursDialog.getByLabel(name+' 교과군').fill('가상 미배정 교과군');
   await partialHoursDialog.getByRole('button',{name:'미리보기',exact:true}).click();

@@ -1,0 +1,6 @@
+@media screen {
+ body.course-focus{overflow:hidden}
+ body.course-focus #workspace{margin-inline-start:0;transition:none}
+ body.course-focus :is(.topbar,#sidebar,.sidebar-backdrop,#app){display:none}
+ body.course-focus #course-pane{height:100dvh;min-height:0;max-width:none;padding:0}
+}

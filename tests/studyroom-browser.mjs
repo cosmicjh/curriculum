@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium,webkit} from 'playwright';
 import assert from 'node:assert/strict';
@@ -23,7 +24,8 @@ try{
  const admin=await h.login();assert((await h.mutation('restore',{backup:backup()},admin.cookie)).ok);
  const api=(op,data={})=>h.api('studyroom',{op,...data},admin.cookie),rev=async()=>(await api('dashboard')).data.revision;
  assert((await api('configuration',{expectedRevision:await rev(),enabled:true,schedule:{effectiveDate:now.date,definitions:[{id:'test',label:'아침',days:[1,2,3,4,5,6,7],start:'00:00',end:'23:59'}]}})).ok);
- const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,...(process.platform==='win32'&&process.env.STUDYROOM_BROWSER!=='webkit'?{channel:'msedge'}:{})});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+ const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,channel:process.env.STUDYROOM_BROWSER==='webkit'?undefined:chromiumChannel});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+ await disableFullscreen(ctx);
  await ctx.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
  if(process.env.STUDYROOM_BROWSER==='webkit'){
   // WebKit rejects Secure cookies on this HTTP-only local harness. Relay them in test memory.
@@ -40,7 +42,7 @@ try{
  }
  const page=await ctx.newPage();page.on('pageerror',e=>errors.push(e.message));
  await step('mobile QR submission uses shared D1 roster and retries the same request after lost response',async()=>{
-  await page.setViewportSize({width:390,height:844});await page.goto(url+'/studyroom-student.html?seat=99');
+  await resizeViewport(page,{width:390,height:844});await page.goto(url+'/studyroom-student.html?seat=99');
   await page.locator('[name=grade]').selectOption('3');await page.locator('[name=classNum]').selectOption('01');await page.locator('[name=number]').selectOption('01');await page.locator('#student-form button').click();await page.locator('#confirmation').waitFor({state:'visible'});assert.match(await page.locator('#student-name').textContent(),/가상학생하나/);
   let release;const gate=new Promise(resolve=>release=resolve),ids=[];
   await page.route('**/api/studyroom',async route=>{
@@ -207,7 +209,7 @@ try{
   assert.equal(ids.length,6);assert.equal(new Set(ids).size,1);
   await student.close();
  });
- const teacher=await ctx.newPage();teacher.on('pageerror',e=>errors.push(e.message));await teacher.setViewportSize({width:1440,height:1000});
+ const teacher=await ctx.newPage();teacher.on('pageerror',e=>errors.push(e.message));await resizeViewport(teacher,{width:1440,height:1000});
  const requests=[];teacher.on('request',request=>{if(request.url().endsWith('/api/studyroom'))requests.push(request.postDataJSON());});
  const sr=teacher.locator('.studyroom'),idle=()=>sr.locator('[data-sr="refresh"]').waitFor().then(()=>teacher.waitForFunction(()=>document.querySelector('.studyroom')?.getAttribute('aria-busy')==='false'));
  await step('common teacher login can add a note and all 99 seats fit without horizontal scrolling',async()=>{
@@ -218,7 +220,7 @@ try{
   assert.equal(await sr.locator('[data-sr=manual]').count(),0);
   await sr.locator('[data-seat="99"]').click();await sr.locator('textarea[name=note]').fill('가상 특이사항');await sr.locator('dialog [data-sr-form=change] button').click();await idle();
   assert.equal((await h.sql('SELECT note FROM sr_attendance')).results[0].note,'가상 특이사항');
-  await teacher.setViewportSize({width:320,height:760});
+  await resizeViewport(teacher,{width:320,height:760});
   const positions=await sr.locator('[data-sr="seat"]').evaluateAll(buttons=>buttons.map(button=>{
    const style=getComputedStyle(button);
    return [button.dataset.seat,Number(style.gridRowStart)+6,Number(style.gridColumnStart)];
@@ -250,7 +252,7 @@ try{
   await sr.locator('[data-sr-list] [data-sr=readNote]').click();
   await sr.locator('dialog [name=note]').fill('가상 특이사항');
   await sr.locator('dialog button.primary').click();await idle();
-  await sr.locator('[data-sr=display][data-value=seats]').click();await teacher.setViewportSize({width:1440,height:1000});
+  await sr.locator('[data-sr=display][data-value=seats]').click();await resizeViewport(teacher,{width:1440,height:1000});
   await teacher.screenshot({path:'.impeccable/review/desktop.png',fullPage:true});
  });
  await step('Teacher attendance refresh uses the administrator interval',async()=>{
@@ -318,7 +320,7 @@ try{
   assert.equal(await sr.locator('[data-sr-results] tbody tr').count(),0);
   await sr.locator('[data-sr=session][data-value="오전"]').click();await queryIdle();
   assert.equal(await day.getAttribute('aria-pressed'),'true');
-  await teacher.screenshot({path:'test-results/studyroom/calendar-desktop.png',fullPage:true});await teacher.setViewportSize({width:320,height:760});
+  await teacher.screenshot({path:'test-results/studyroom/calendar-desktop.png',fullPage:true});await resizeViewport(teacher,{width:320,height:760});
   assert(await sr.locator('.sr-calendar-toolbar').evaluate(el=>{
    const [month,filters]=Array.from(el.children,child=>child.getBoundingClientRect());
    return Math.abs(month.y+month.height/2-filters.y-filters.height/2)<1;
@@ -409,7 +411,7 @@ try{
   assert.equal(await sr.locator('[data-sr-person] h3').textContent(),'30102 가상학생하나');
   await h.sql("UPDATE students SET name='가상학생둘' WHERE id='student-two'");
   await searchForm.getByRole('button',{name:'초기화',exact:true}).click();await queryIdle();
-  await teacher.setViewportSize({width:1280,height:900});
+  await resizeViewport(teacher,{width:1280,height:900});
   await day.click();await queryIdle();assert(await noteFillsCell());
   const controls=await searchForm.evaluate(form=>{
    const input=form.querySelector('input').getBoundingClientRect();
@@ -460,7 +462,7 @@ try{
    const s=getComputedStyle(cell);return parseFloat(s.paddingTop)<=4&&parseFloat(s.paddingBottom)<=4;
   }));
   const current=sr.locator('[data-sr-list]');
-  await teacher.setViewportSize({width:1280,height:900});
+  await resizeViewport(teacher,{width:1280,height:900});
   assert(await grades.isHidden());
   await sr.locator('[data-sr=display][data-value=list]').click();
   await sr.locator('[data-sr=refresh]').click();await idle();
@@ -484,7 +486,7 @@ try{
   assert((await api('refreshInterval',{seconds:0,expectedRevision:await rev()})).ok);
   await sr.locator('[data-sr=refresh]').click();await idle();
   await teacher.screenshot({path:'test-results/studyroom/current-list-desktop.png',fullPage:true});
-  await teacher.setViewportSize({width:640,height:820});
+  await resizeViewport(teacher,{width:640,height:820});
   assert(await pads(current));
   assert(await current.evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert(await teacher.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

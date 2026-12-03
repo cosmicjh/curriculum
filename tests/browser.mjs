@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -10,7 +11,9 @@ await mkdir('test-results',{recursive:true});
 async function step(name,fn){const at=performance.now();await fn();steps.push({name,ms:Math.round(performance.now()-at)});console.log('PASS '+name);}
 try{
  const admin=await h.login();const seed=await h.mutation('restore',{backup:backup()},admin.cookie);assert(seed.ok,JSON.stringify(seed));
- const url=await h.listen();browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();
+ const url=await h.listen();browser=await chromium.launch({headless:true,channel:chromiumChannel});const context=await browser.newContext({viewport:{width:1440,height:1000}});
+ await disableFullscreen(context);
+ const page=await context.newPage();
  page.on('pageerror',e=>errors.push(e.message));await context.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
  const button=a=>page.locator('[data-action="'+a+'"]');
  const idle=()=>page.waitForFunction(()=>document.body.dataset.loading==='false');
@@ -18,14 +21,14 @@ try{
  async function login(){await page.goto(url+'/admin.html');await idle();await page.locator('#password').fill('1234');await page.locator('form[data-form=login] button').click();await clickMenu(page,page.locator('.admin-nav [data-tab=students]'));await page.locator('[data-action=new-student]').waitFor();await idle();}
  await step('student/mobile timetable, shared Pretendard, same-origin requests',async()=>{
   await page.goto(url+'/student.html');await idle();assert(await page.locator('#password').isHidden());await page.locator('#login-student-number').fill('30101');await page.locator('form[data-form=login] button').click();await page.locator('.tt').waitFor();await idle();
-  await page.setViewportSize({width:390,height:844});assert.equal(await page.locator('.tt tbody tr').count(),7);assert.equal(await page.locator('.tt thead th').count(),6);assert(await page.locator('link[href*="font.css"]').count());assert(await page.evaluate(()=>document.fonts.check('12px "Timetable UI"','한글')));assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert((await page.locator('.tt').boundingBox()).height<470);await page.screenshot({path:'test-results/mobile.png',fullPage:true});
+  await resizeViewport(page,{width:390,height:844});assert.equal(await page.locator('.tt tbody tr').count(),7);assert.equal(await page.locator('.tt thead th').count(),6);assert(await page.locator('link[href*="font.css"]').count());assert(await page.evaluate(()=>document.fonts.check('12px "Timetable UI"','한글')));assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert((await page.locator('.tt').boundingBox()).height<470);await page.screenshot({path:'test-results/mobile.png',fullPage:true});
  });
  await step('PNG output is real PNG and single timetable print has print layout',async()=>{
   const download=page.waitForEvent('download');await button('save-image').click();const f=await download;assert(f.suggestedFilename().endsWith('.png'));await f.saveAs('test-results/timetable.png');const bytes=await readFile('test-results/timetable.png');assert.equal(bytes.subarray(1,4).toString(),'PNG');await idle();
   await page.evaluate(()=>{window.print=()=>{window.__printed=true;};});await button('print-single').click();await page.waitForFunction(()=>window.__printed);await page.emulateMedia({media:'print'});assert.equal(await page.locator('#print-root .tt').count(),1);assert.equal(await page.locator('#print-root').evaluate(el=>getComputedStyle(el).display),'block');await page.screenshot({path:'test-results/print-single.png',fullPage:true});await page.emulateMedia({media:'screen'});await page.evaluate(()=>dispatchEvent(new Event('afterprint')));await idle();
  });
  await step('admin cookie is HttpOnly/Secure, initial student list excludes detailed choices',async()=>{
-  await page.setViewportSize({width:1440,height:1000});await login();const cookies=await context.cookies();const c=cookies.find(c=>c.name==='__Host-tt_admin');assert(c&&c.httpOnly&&c.secure&&c.sameSite==='Strict');assert(!await page.evaluate(()=>document.cookie.includes('__Host-tt_admin')));await page.screenshot({path:'test-results/admin.png',fullPage:true});
+  await resizeViewport(page,{width:1440,height:1000});await login();const cookies=await context.cookies();const c=cookies.find(c=>c.name==='__Host-tt_admin');assert(c&&c.httpOnly&&c.secure&&c.sameSite==='Strict');assert(!await page.evaluate(()=>document.cookie.includes('__Host-tt_admin')));await page.screenshot({path:'test-results/admin.png',fullPage:true});
  });
  await step('loading locks inputs; rejected save unlocks and preserves draft; valid save sends only changed student',async()=>{
   await button('edit-student').first().click();await page.locator('#edit-name').waitFor();await idle();await page.locator('#edit-name').fill('브라우저보호값');
@@ -75,7 +78,7 @@ try{
   assert.equal(await opener.count(),0);
   await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'});
 
-  await page.setViewportSize({width:390,height:844});
+  await resizeViewport(page,{width:390,height:844});
   const filters={'filter-grade':'3','filter-class':'9','filter-status':'재학','filter-search':'가상삭제'};
   for(const id of ['filter-grade','filter-class','filter-status'])await page.locator('#'+id).selectOption(filters[id]);
   await page.locator('#filter-search').fill(filters['filter-search']);
@@ -120,7 +123,7 @@ try{
   for(const [id,value] of Object.entries(filters))assert.equal(await page.locator('#'+id).inputValue(),value);
   await waitForFocus(page.locator('#filter-search'));
   assert.equal(await page.locator('#toast').textContent(),'삭제했습니다.');
-  await page.setViewportSize({width:1440,height:1000});
+  await resizeViewport(page,{width:1440,height:1000});
  });
  await step('student deletion refreshes concurrent additions and class filters on the current page',async()=>{
   const filter=page.locator('#filter-class'),pager=page.locator('#student-table .pager div small');
@@ -213,7 +216,7 @@ try{
   page.off('request',countRequest);
  });
  await step('student deletion preserves a real conflict and shows an unverified result at 390x240',async()=>{
-  await page.setViewportSize({width:390,height:240});
+  await resizeViewport(page,{width:390,height:240});
   const row=button('edit-student').filter({hasText:'가상삭제 53'});
   await row.getByRole('button').press('Enter');await idle();
   await page.locator('#edit-name').fill('삭제 오류 시 보존할 입력');
@@ -257,7 +260,7 @@ try{
   assert.equal(await page.locator('#edit-name').inputValue(),'삭제 오류 시 보존할 입력');
   assert.equal(await row.count(),1);
   await page.keyboard.press('Escape');await page.locator('#modal').waitFor({state:'hidden'});
-  await page.setViewportSize({width:1440,height:1000});
+  await resizeViewport(page,{width:1440,height:1000});
  });
  await step('closing student edit by Escape or Cancel restores focus to the name button',async()=>{
   const row=button('edit-student').filter({hasText:'가상삭제 53'}),name=row.getByRole('button');

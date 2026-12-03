@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -14,8 +15,10 @@ const cookieAdmin=await h.login();assert((await h.mutation('restore',{backup:sha
 let browser,swapGate;const errors=[],requests=[],steps=[];await mkdir('test-results',{recursive:true});
 async function step(name,fn){await fn();steps.push(name);console.log('PASS '+name);}
 try{
- browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
- const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+ browser=await chromium.launch({headless:true,channel:chromiumChannel});
+ const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
+ await disableFullscreen(context);
+ const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  // An unusable third-party cookie must never be needed or sent by the Pages app.
  await context.addCookies([{name:'__Host-tt_admin',value:'0'.repeat(64),domain:'timetable-api.test',path:'/',secure:true,httpOnly:true,sameSite:'None'}]);
  await context.route('**/*',async route=>{
@@ -108,7 +111,7 @@ try{
   await swap.locator('#receipt').waitFor({state:'visible'});
   assert.equal((await h.sql('SELECT count(*) n FROM swap_reservations')).results[0].n,8);
   await page.evaluate(()=>{window.print=()=>{window.printCalled=true;};});await swap.locator('[data-action=printReceipt]').click();await page.waitForFunction(()=>window.printCalled);assert.equal(await page.locator('#print-root .print-page').count(),1);assert.match(await page.locator('#print-root > style').textContent(),/A4 portrait/);
-  await page.setViewportSize({width:794,height:1123});await page.emulateMedia({media:'print'});assert(await page.locator('#print-root .print-page').isVisible());await page.screenshot({path:'test-results/class-swap-print.png',fullPage:true});await page.emulateMedia({media:'screen'});await page.setViewportSize({width:390,height:844});await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
+  await resizeViewport(page,{width:794,height:1123});await page.emulateMedia({media:'print'});assert(await page.locator('#print-root .print-page').isVisible());await page.screenshot({path:'test-results/class-swap-print.png',fullPage:true});await page.emulateMedia({media:'screen'});await resizeViewport(page,{width:390,height:844});await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
   await swap.locator('[data-action=noticeReceipt]').click();await page.waitForFunction(()=>document.querySelector('#print-root > style')?.textContent.includes('landscape'));assert.equal(await page.locator('#print-root .notice-page').count(),2);await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
   await swap.locator('[data-action=nav][data-view=history]').click();assert.doesNotMatch(await swap.locator('#historyList').textContent(),/통합 검증/);
   const manager=await context.newPage();await manager.goto(pages+'/curriculum/admin.html');await manager.locator('#password').fill('1234');
@@ -157,17 +160,17 @@ try{
   assert.match(design.font,/Pretendard/);assert.equal(design.overflow,false);assert.deepEqual(design.explanations,[]);
   const targetPane=swap.locator('.timetable-panes>.panel').last();
   assert.equal(await targetPane.evaluate(pane=>getComputedStyle(pane).borderTopWidth),'1px');
-  await page.locator('body > #toast').waitFor({state:'hidden'});await page.screenshot({path:'test-results/teacher-tools-mobile.png',fullPage:true});await page.setViewportSize({width:1440,height:1100});
+  await page.locator('body > #toast').waitFor({state:'hidden'});await page.screenshot({path:'test-results/teacher-tools-mobile.png',fullPage:true});await resizeViewport(page,{width:1440,height:1100});
   assert.equal(await targetPane.evaluate(pane=>getComputedStyle(pane,'::before').width),'1px');
   await page.screenshot({path:'test-results/teacher-tools-desktop.png',fullPage:true});
-  await page.setViewportSize({width:1440,height:650});
+  await resizeViewport(page,{width:1440,height:650});
   await page.evaluate(()=>window.scrollTo(0,0));
   await page.mouse.move(700,450);await page.mouse.wheel(0,480);
   await page.waitForFunction(()=>window.scrollY>0);
   assert.equal(await swap.evaluate(el=>el.scrollTop),0);
  });
  await step('teacher menus retain the same FHD frame and native class-swap draft',async()=>{
-  await page.setViewportSize({width:1920,height:1080});let frame;
+  await resizeViewport(page,{width:1920,height:1080});let frame;
   for(const tab of ['timetable','classSwap','allocation','roster','batch']){
    await clickMenu(page,page.locator('[data-action=teacher-tab][data-tab='+tab+']'));await idle();if(tab==='classSwap')await swapIdle();
    const current=await page.locator('.tabs').evaluate(el=>{const r=el.getBoundingClientRect(),main=document.querySelector('#app').getBoundingClientRect();return [r.x,r.y,r.width,main.x,main.width];});

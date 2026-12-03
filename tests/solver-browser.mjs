@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {readFile,mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -21,8 +22,9 @@ try{
  await h.sql('UPDATE ca_workspace SET payload=? WHERE id=1',JSON.stringify(S.globalPart(source)));
  await h.sql('INSERT INTO ca_sheets(id,payload,revision) VALUES(?,?,?)','test',JSON.stringify(S.departmentPart(source,'test')),7);
  const base=await h.listen(),errors=[],requests=[];
- browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
+ browser=await chromium.launch({headless:true,channel:chromiumChannel});
  const page=await browser.newPage({viewport:{width:1440,height:960}});
+ await disableFullscreen(page);
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().includes('/api/'))requests.push({action:new URL(r.url()).pathname.split('/').pop(),body:r.postDataJSON()});});
  const idle=()=>page.waitForFunction(()=>document.body.dataset.loading==='false');
  await page.goto(base+'/admin.html');await idle();await page.locator('#password').fill('1234');await page.locator('form[data-form=login] button').click();await idle();
@@ -43,7 +45,7 @@ try{
  assert(!Number.isNaN(Date.parse(model.source.exportedAt)));
  assert.deepEqual(model,exportSolverModel(source,{exportedAt:model.source.exportedAt}).model);
  await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/solver-desktop.png',fullPage:true});
- await page.setViewportSize({width:390,height:844});
+ await resizeViewport(page,{width:390,height:844});
  await page.waitForFunction(()=>document.querySelector('#sidebar').getAttribute('aria-hidden')==='true');
  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#sidebar')).visibility==='hidden');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

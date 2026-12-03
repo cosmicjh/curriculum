@@ -1,3 +1,4 @@
+import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -13,12 +14,13 @@ try{
  assert((await h.mutation('restore',{backup:source},admin.cookie)).ok);
  assert((await h.mutation('saveAllocation',{board:allocationFixture()},admin.cookie)).ok);
  const base=await h.listen();
- browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
+ browser=await chromium.launch({headless:true,channel:chromiumChannel});
  const page=await browser.newPage();
+ await disableFullscreen(page);
  await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
  const idle=()=>page.waitForFunction(()=>document.body.dataset.loading==='false');
  async function inspect(name,width){
-  await page.setViewportSize({width,height:1000});
+  await resizeViewport(page,{width,height:1000});
   await page.evaluate(()=>Promise.all(document.getAnimations().filter(animation=>animation.effect?.getComputedTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{}))));
   await page.evaluate(()=>document.fonts.ready);
   // These are interactive data cells and the explicitly retained sidebar state.

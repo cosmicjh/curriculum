@@ -1,3 +1,4 @@
+import {assertWindowed,chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import {clickMenu} from './navigation-helper.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -15,8 +16,10 @@ const virtualPeers=new WeakMap();
 let browser,bootstrapGate,beforeCourseTerm;const errors=[],requests=[],steps=[];await mkdir('test-results',{recursive:true});
 async function step(name,fn){await fn();steps.push(name);console.log('PASS '+name);}
 try{
- browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
- const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+ browser=await chromium.launch({headless:true,channel:chromiumChannel});
+ const context=await browser.newContext({viewport:{width:390,height:844}});
+ await disableFullscreen(context);
+ const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  // An unusable third-party cookie must never be needed or sent by the Pages app.
  await context.addCookies([{name:'__Host-tt_admin',value:'0'.repeat(64),domain:'timetable-api.test',path:'/',secure:true,httpOnly:true,sameSite:'None'}]);
  await context.route('**/*',async route=>{
@@ -48,7 +51,7 @@ try{
   const title='교육과정 편성·운영 지원 도구',credit='기획·개발: 첨단고등학교 정준홍';
   const panel=page.locator('#sidebar'),opener=page.locator('[data-sidebar-open]'),toggle=panel.locator('[data-sidebar-toggle]');
   const selected=panel.locator('[data-tab=students]');
-  await page.setViewportSize({width:1920,height:1080});
+  await resizeViewport(page,{width:1920,height:1080});
   await page.goto(pages+'/curriculum/admin.html');await idle();assert(await panel.isHidden());assert(await opener.isHidden());await login();
   assert.equal(await page.title(),title);assert.equal(await panel.locator('.program-title').innerText(),title);
   assert.equal(await panel.locator('.sidebar-credit').innerText(),credit);
@@ -62,7 +65,7 @@ try{
   assert(await selected.locator('.nav-label').isHidden());assert(await panel.locator('.sidebar-credit').isHidden());
   await page.reload();await page.locator('#student-table').waitFor();await idle();
   assert.equal(await toggle.getAttribute('aria-label'),'메뉴 펼치기');await toggle.click();
-  await page.setViewportSize({width:390,height:844});await opener.waitFor();
+  await resizeViewport(page,{width:390,height:844});await opener.waitFor();
   await page.waitForFunction(()=>document.getElementById('sidebar').getAttribute('aria-hidden')==='true');
   assert(await page.locator('.compact-program-title').isVisible());
   await opener.click();assert.equal(await panel.getAttribute('aria-modal'),'true');
@@ -70,12 +73,12 @@ try{
   assert(await toggle.evaluate(el=>el===document.activeElement));assert.equal(await panel.locator('.sidebar-credit').innerText(),credit);
   await page.keyboard.press('Shift+Tab');
   assert.equal(await page.evaluate(()=>document.activeElement.dataset.tab),'settings');
-  await page.setViewportSize({width:390,height:320});
+  await resizeViewport(page,{width:390,height:320});
   assert(await panel.locator('nav').evaluate(el=>el.scrollHeight>el.clientHeight));
   const footerY=await panel.locator('footer').evaluate(el=>el.getBoundingClientRect().y);
   await panel.locator('nav').evaluate(el=>el.scrollTop=el.scrollHeight);
   assert.equal(await panel.locator('footer').evaluate(el=>el.getBoundingClientRect().y),footerY);
-  await page.setViewportSize({width:390,height:844});
+  await resizeViewport(page,{width:390,height:844});
   await page.screenshot({path:'test-results/curriculum-sidebar-mobile.png'});
   await page.keyboard.press('Escape');assert(await opener.evaluate(el=>el===document.activeElement));
   await opener.click();await page.locator('.sidebar-backdrop').click({position:{x:370,y:80}});
@@ -90,10 +93,10 @@ try{
   await opener.click();await page.reload();await idle();
   await panel.and(page.locator('[aria-modal=true]')).waitFor();await idle();
   await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>document.body.style.position),'');
-  await page.setViewportSize({width:820,height:760});await opener.click();
-  await page.setViewportSize({width:1920,height:1080});
+  await resizeViewport(page,{width:820,height:760});await opener.click();
+  await resizeViewport(page,{width:1920,height:1080});
   await page.waitForFunction(()=>!document.getElementById('workspace').inert&&document.body.style.position==='');
-  await page.setViewportSize({width:390,height:844});
+  await resizeViewport(page,{width:390,height:844});
   await page.locator('[data-action=logout]').click();await idle();
  });
  await step('a slow public bootstrap never blocks typing or login; prepared credentials are used once',async()=>{
@@ -178,7 +181,12 @@ try{
   await workbook.locator('.workbook').waitFor();
   assert(await workbook.getByRole('button',{name:'학교 설정',exact:true}).isVisible());
   assert(await workbook.locator('.workbook-brand [title="시수배당 학기"]').isVisible());
-  assert(await workbook.getByText('통합시간표 2026-2',{exact:true}).isVisible());
+  assert.equal(await workbook.locator('.platform-term').count(),0);
+  await workbook.getByRole('button',{name:'학기 전환',exact:true}).click();
+  const terms=workbook.getByRole('dialog',{name:'학기 전환'});
+  await terms.waitFor();
+  assert(await terms.getByText('통합시간표 활성 학기 2026-2',{exact:true}).isVisible());
+  await terms.getByRole('button',{name:'닫기'}).click();
   assert.equal(await workbook.locator('input[type=password]').count(),0);
   assert.equal(new URL(page.url()).origin,pages);
   assert(requests.some(r=>r.action==='courseWorkspace'&&r.authorized));
@@ -285,7 +293,7 @@ try{
  });
  await step('Admin password button requires a fresh login and revokes existing admin sessions',async()=>{
   const teacher=await h.login('teacher','교사5678');
-  await page.setViewportSize({width:1440,height:1000});
+  await resizeViewport(page,{width:1440,height:1000});
   await page.getByRole('button',{name:'관리자 비밀번호 변경',exact:true}).click();
   assert.equal(await page.locator('#modal h2').textContent(),'관리자 비밀번호 변경');
   assert.equal(await page.locator('form[data-form=password]').getAttribute('data-role'),'admin');assert.equal(await page.locator('#password-new').inputValue(),'');
@@ -305,7 +313,7 @@ try{
  const editor=await context.newPage(),otherAdmin=await context.newPage();
  for(const [tab,peer] of [[editor,'192.0.2.10'],[otherAdmin,'192.0.2.11']]){
   virtualPeers.set(tab,peer);tab.on('pageerror',e=>errors.push(e.message));
-  await tab.setViewportSize({width:1440,height:1000});
+  await resizeViewport(tab,{width:1440,height:1000});
   await tab.goto(pages+'/curriculum/admin.html');
  }
  const courseFrame=editor.locator('#course-pane iframe'),book=editor.frameLocator('#course-pane iframe');
@@ -380,6 +388,7 @@ try{
   assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));
   await openCourse();assert.equal(await teacherName.inputValue(),'가상저장401보존');
   await markFrame();await setDraft('가상로그아웃폐기');
+  await assertWindowed(editor);
   editor.once('dialog',dialog=>dialog.accept());
   await editor.locator('[data-action=logout]').click();await editor.locator('#login-role').waitFor();
   assert(await editor.evaluate(()=>!window.reviewCourseFrame.isConnected));

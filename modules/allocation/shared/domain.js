@@ -225,6 +225,7 @@ function validateSchool(state, value, courseIndex=null) {
 }
 function assertState(state) {
   if(!state||state.schemaVersion!==1||!state.school) throw new Error('지원하지 않는 백업 파일입니다.');
+  if(state.requestsOpen!==undefined&&typeof state.requestsOpen!=='boolean') throw new Error('교사 요청사항 작성 허용은 체크 값이어야 합니다.');
   const keys=['departments','teachers','courses','groups','assignments','unmapped','history'];
   for(const key of keys) if(!Array.isArray(state[key])) throw new Error(`백업의 ${key} 데이터가 올바르지 않습니다.`);
   if(!state.departments.length) throw new Error('교과군이 한 개 이상 필요합니다.');
@@ -238,6 +239,7 @@ function assertState(state) {
   for(const a of state.assignments)if(a)totals.set(a.sectionId,(totals.get(a.sectionId)??0)+a.hours);
 
   for(const d of state.departments) if(typeof d.name!=='string'||!d.name.trim()||!['draft','submitted','locked'].includes(d.status)) throw new Error('교과군 정보가 올바르지 않습니다.');
+  for(const d of state.departments) if(d.request!==undefined&&(typeof d.request!=='string'||d.request.length>2000)) throw new Error('요청사항은 2,000자 이하의 글이어야 합니다.');
   for(const t of state.teachers) if(t.isLead!==undefined&&typeof t.isLead!=='boolean') throw new Error('부장 표시는 체크 값이어야 합니다.');
   for(const t of state.teachers) {if(typeof t.name!=='string'||t.name.length>50||!departments.has(t.deptId)) throw new Error('교사 정보가 올바르지 않습니다.');if(t.targetHours!==null) integer(t.targetHours,0,40);if(t.rows){unique(t.rows,'교사 과목 행');const values=t.rows.map(r=>r.courseId).filter(Boolean);if(new Set(values).size!==values.length||values.some(cid=>courses.get(cid)?.deptId!==t.deptId))throw new Error('교사의 과목 행이 올바르지 않습니다.');}}
   for(const c of state.courses) {

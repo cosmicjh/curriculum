@@ -1,5 +1,7 @@
 import * as C from "./domain.js";
-const escape=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+import {cleanXml} from './xml.js';
+
+const escape=value=>cleanXml(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const parentOrder=group=>{const grade=Number(group.label[0]);if(group.kind==='homeroom')return grade*10000+Number(group.label.split('-')[1]);let n=0;for(const ch of group.label.slice(1))n=n*26+ch.charCodeAt(0)-64;return grade*10000+1000+n;};
 
 function blankFormModel(state,deptId){
@@ -23,7 +25,18 @@ function blankFormModel(state,deptId){
 const textUnits=value=>[...String(value)].reduce((sum,ch)=>sum+(/[\u1100-\uffff]/.test(ch)?1:.58),0);
 function wrapReference(value,width,size){
   const lines=[];let line='';
-  for(const word of value.split(/\s+/)){const candidate=line?line+' '+word:word;if(line&&textUnits(candidate)*size>width){lines.push(line);line=word;}else line=candidate;}
+  for(const word of value.split(/\s+/)){
+    const candidate=line?line+' '+word:word;
+    if(textUnits(candidate)*size<=width){line=candidate;continue;}
+    if(line)lines.push(line);
+    line='';
+    let units=0;
+    for(const ch of word){
+      const next=textUnits(ch);
+      if((units+next)*size>width){lines.push(line);line='';units=0;}
+      line+=ch;units+=next;
+    }
+  }
   if(line)lines.push(line);return lines;
 }
 
@@ -46,6 +59,8 @@ function currentFormModel(state,deptId,unsaved=false){
     return {id:teacher.id,name:teacher.name,isLead:Boolean(teacher.isLead),rows,total:C.teacherHours(state,teacher.id)};
   });
   if(!teachers.length)teachers.push({id:'',name:'',isLead:false,rows:[{name:'',values:model.columns.map(()=>({hours:null,split:false,pending:false,unavailable:true})),total:0}],total:0});
+  const request=state.departments.find(d=>d.id===deptId).request;
+  if(request?.trim())extraNotes.push(...('요청사항: '+request).split(/\r?\n/));
   return {...model,filled:true,unsaved:Boolean(unsaved),teachers,teacherCount:teachers.length,rowCount:C.sum(teachers.map(t=>t.rows.length)),blankRowCount:C.sum(teachers.map(t=>t.rows.filter(r=>!r.name).length)),extraNotes};
 }
 
@@ -56,8 +71,13 @@ function formReferences(model){
 function formSvg(model){
   const W=2810,H=1900,left=175,subject=350,total=105,start=120,gap=24,header=60,bodyRows=model.filled?model.rowCount:model.blankRowCount;
   const n=model.columns.length,cw=(W-left-subject-total)/Math.max(1,n),xSubject=left,xClasses=left+subject,xTotal=W-total;
-  const referenceLines=formReferences(model).flatMap(line=>wrapReference(line,W-48,22));
-  const referenceScale=Math.min(1,440/Math.max(1,56+referenceLines.length*30)),referenceBoxHeight=(56+referenceLines.length*30)*referenceScale,referenceHeight=referenceLines.length?24+referenceBoxHeight:0;
+  // One SVG unit is 0.1 mm on the landscape A4 page, so 26 units print at 7.37 pt.
+  const referenceFont=model.filled?26:22,referenceStep=model.filled?34:30;
+  const allReferences=formReferences(model).flatMap(line=>wrapReference(cleanXml(line),W-48,referenceFont));
+  const firstPageReferences=model.filled?allReferences.slice(0,Math.floor((440-56)/referenceStep)):allReferences;
+  const referenceScale=model.filled?1:Math.min(1,440/(56+firstPageReferences.length*referenceStep));
+  const referenceBoxHeight=lines=>(56+lines.length*referenceStep)*referenceScale;
+  const referenceHeight=firstPageReferences.length?24+referenceBoxHeight(firstPageReferences):0;
   const budget=H-start-40-header*2-gap-referenceHeight,scale=Math.min(1,budget/(model.plans.length*30+bodyRows*20)),planHeight=30*scale,rowHeight=Math.min(64,(budget-model.plans.length*planHeight)/bodyRows);
   const shapes=[],text=[];
   const rect=(x,y,w,h,fill='white',stroke='#777')=>shapes.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`);
@@ -103,15 +123,34 @@ function formSvg(model){
   }
   }
   shapes.push(`<rect x="0" y="${blankStart}" width="${W}" height="${y-blankStart}" fill="none" stroke="#555" stroke-width="1.6"/>`);
-  if(referenceLines.length){
-    y+=24;
-    shapes.push(`<rect x="1.5" y="${y}" width="${W-3}" height="${referenceBoxHeight}" fill="#fafafa" stroke="#444" stroke-width="3"/>`);
-    shapes.push(`<rect x="3" y="${y+1.5}" width="${W-6}" height="${36*referenceScale-1.5}" fill="#eaeaea"/>`);
-    shapes.push(`<path d="M1 ${y+36*referenceScale}H${W-1}" fill="none" stroke="#aaa" stroke-width="1"/>`);
-    text.push(`<text x="20" y="${y+18*referenceScale}" font-size="${25*referenceScale}" font-weight="600" dy="${25*referenceScale*.35}">참고사항</text>`);y+=36*referenceScale;
-    for(const line of referenceLines){label(line,14,y+15*referenceScale,W-28,22*referenceScale,'start');y+=30*referenceScale;}y+=20*referenceScale;
+  function drawReferences(lines,top){
+    shapes.push(`<rect x="1.5" y="${top}" width="${W-3}" height="${referenceBoxHeight(lines)}" fill="#fafafa" stroke="#444" stroke-width="3"/>`);
+    shapes.push(`<rect x="3" y="${top+1.5}" width="${W-6}" height="${36*referenceScale-1.5}" fill="#eaeaea"/>`);
+    shapes.push(`<path d="M1 ${top+36*referenceScale}H${W-1}" fill="none" stroke="#aaa" stroke-width="1"/>`);
+    text.push(`<text x="20" y="${top+18*referenceScale}" font-size="${25*referenceScale}" font-weight="600" dy="${25*referenceScale*.35}">참고사항</text>`);
+    let lineY=top+36*referenceScale;
+    for(const line of lines){
+      label(line,14,lineY+15*referenceScale,W-28,referenceFont*referenceScale,'start');
+      lineY+=referenceStep*referenceScale;
+    }
+    return top+referenceBoxHeight(lines);
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" class="blank-print-sheet${model.filled?' filled-print-sheet':''}" role="img" aria-label="${escape(model.department)} ${model.filled?'현재 입력 내용':'빈 시수배당 양식'}" viewBox="0 0 ${W} ${H}" width="281mm" height="190mm" data-teachers="${model.teacherCount}" data-blank-rows="${model.blankRowCount}" data-rows="${bodyRows}" data-content-bottom="${y}" style="font-family:'Pretendard Variable',Pretendard,-apple-system,BlinkMacSystemFont,'Segoe UI','Malgun Gothic',sans-serif;color:#111"><title>${escape(model.department)} 시수배당 ${model.filled?'입력 내용':'입력 양식'}</title><g>${shapes.join('')}</g><g fill="#111">${text.join('')}</g></svg>`;
+  function svgPage(bottom,continued=false){
+    const purpose=continued?'참고사항 계속':model.filled?'현재 입력 내용':'빈 시수배당 양식';
+    const title=continued?'참고사항 계속':model.filled?'입력 내용':'입력 양식';
+    const rowCounts=continued?'':` data-teachers="${model.teacherCount}" data-blank-rows="${model.blankRowCount}" data-rows="${bodyRows}"`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="blank-print-sheet${model.filled?' filled-print-sheet':''}" role="img" aria-label="${escape(model.department)} ${purpose}" viewBox="0 0 ${W} ${H}" width="281mm" height="190mm"${rowCounts} data-content-bottom="${bottom}" style="font-family:'Pretendard Variable',Pretendard,-apple-system,BlinkMacSystemFont,'Segoe UI','Malgun Gothic',sans-serif;color:#111"><title>${escape(model.department)} 시수배당 ${title}</title><g>${shapes.join('')}</g><g fill="#111">${text.join('')}</g></svg>`;
+  }
+  if(firstPageReferences.length)y=drawReferences(firstPageReferences,y+24);
+  const pages=[svgPage(y)];
+  const continuationLines=Math.floor((H-start-40-56)/referenceStep);
+  for(let i=firstPageReferences.length;i<allReferences.length;i+=continuationLines){
+    shapes.length=0;text.length=0;
+    label(model.department+' 교과 시수배당 참고사항 계속',0,44,W,34);
+    const bottom=drawReferences(allReferences.slice(i,i+continuationLines),start);
+    pages.push(svgPage(bottom,true));
+  }
+  return pages.join('');
 }
 
 function blankFormSvg(state,deptId){return formSvg(blankFormModel(state,deptId));}
