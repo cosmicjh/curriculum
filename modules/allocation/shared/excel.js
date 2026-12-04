@@ -1,4 +1,4 @@
-import {currentFormModel,formReferences} from './print.js';
+import {currentFormModel,formReferences,wrapText} from './print.js';
 import {storedZip} from './zip.js';
 import {cleanXml} from './xml.js';
 
@@ -40,7 +40,8 @@ function columnName(index){
   return name;
 }
 
-const style={normal:0,cell:1,header:2,unavailable:3,split:4,title:5,note:6};
+const style={normal:0,cell:1,header:2,unavailable:3,split:4,title:5,note:6,label:7};
+const excelCharWidth=ch=>ch.codePointAt(0)>127||/[MWmw@%&]/.test(ch)?2:1;
 const styles=xml(`<styleSheet xmlns="${main}">
   <fonts count="3">
     <font><sz val="10"/><name val="맑은 고딕"/></font>
@@ -57,18 +58,40 @@ const styles=xml(`<styleSheet xmlns="${main}">
     <border>${['left','right','top','bottom'].map(side=>`<${side} style="thin"><color rgb="FF999999"/></${side}>`).join('')}<diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="7">
+  <cellXfs count="8">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    ${[[0,0],[1,2],[0,3],[0,4]].map(([font,fill])=>`<xf numFmtId="0" fontId="${font}" fillId="${fill}" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`).join('')}
+    ${[[0,0],[1,2],[0,3],[0,4]].map(([font,fill])=>`<xf numFmtId="0" fontId="${font}" fillId="${fill}" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"${font?' shrinkToFit="1"':''}/></xf>`).join('')}
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" shrinkToFit="1"/></xf>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`);
 
-const statusText={draft:'입력 중',submitted:'제출 완료',locked:'관리자 확정'};
-function worksheet(model,status){
+function* noteCells(text){
+  // Excel limits each cell to 32,767 characters and 253 line feeds.
+  let start=0;
+  do{
+    let end=Math.min(text.length,start+32767);
+    let lineFeed=text.indexOf('\n',start);
+    for(let count=0;count<253&&lineFeed!==-1&&lineFeed<end;count++){
+      lineFeed=text.indexOf('\n',lineFeed+1);
+    }
+    if(lineFeed!==-1)end=Math.min(end,lineFeed);
+    if(end<text.length){
+      const afterLine=text.lastIndexOf('\n',end-1)+1;
+      if(afterLine>start)end=afterLine;
+      else if(/[\uD800-\uDBFF]/.test(text[end-1])||text[end-1]==='\r'&&text[end]==='\n')end--;
+    }
+    yield text.slice(start,end);
+    start=end;
+  }while(start<text.length);
+}
+
+function worksheet(model){
   const {columns}=model,last=columns.length+2,rows=[],merges=[];
+  const widths=[[1,1,10],[2,2,18],...(columns.length?[[3,last,3.875]]:[]),[last+1,last+1,5]];
+  const noteWidth=widths.reduce((sum,[min,max,width])=>sum+(max-min+1)*width,0);
   const merge=(first,top,end,bottom=top)=>{
     if(first!==end||top!==bottom)merges.push(`${columnName(first)}${top}:${columnName(end)}${bottom}`);
   };
@@ -83,10 +106,12 @@ function worksheet(model,status){
     });
     rows.push(`<row r="${number}"${height?` ht="${height}" customHeight="1"`:''}>${cells.join('')}</row>`);
   }
-  function fullRow(value,cellStyle,height){
+  function fullRow(value,cellStyle,height,rowCount=1){
     const number=rows.length+1;
     const values=Array(last+1).fill(null);values[0]=value;
-    row(values,cellStyle,height);merge(0,number,last);
+    row(values,cellStyle,height);
+    for(let index=1;index<rowCount;index++)row([],cellStyle,height);
+    merge(0,number,last,number+rowCount-1);
   }
   function headers(first,second){
     const number=rows.length+1,band=Array(last+1).fill(null);
@@ -104,14 +129,14 @@ function worksheet(model,status){
     row([null,null,...columns.map(col=>col.caption),null],style.header);
   }
 
-  fullRow(`${model.department} 교과 시수배당`,style.title,24);
-  const info=[model.school,`${model.year}학년도 ${model.semester}학기`,statusText[status],model.unsaved?'미저장 내용 포함':''];
+  fullRow(`${model.department} 교과 시수배당표`,style.title,24);
+  const info=[model.school,`${model.year}학년도 ${model.semester}학기`,model.unsaved?'미저장 내용 포함':''];
   fullRow(info.filter(Boolean).join(' · '),style.normal);
   row();
   headers('학년','개설 과목');
   for(const plan of model.plans){
     const values=plan.hours.map((hours,index)=>[hours,plan.split[index]?style.split:columns[index].grade!==plan.grade?style.unavailable:style.cell]);
-    row([`${plan.grade}학년`,plan.name,...values,plan.total]);
+    row([`${plan.grade}학년`,[plan.name,style.label],...values,plan.total]);
   }
   row();
   fullRow('교사별 시수 배분',style.header);
@@ -125,28 +150,25 @@ function worksheet(model,status){
         value.split?style.split:value.unavailable?style.unavailable:style.cell
       ]);
       const name=teacher.isLead?teacher.name+' (부장)':teacher.name;
-      row([index===0?name:null,entry.name,...values,index===0?teacher.total:null]);
+      row([[index===0?name:null,style.label],[entry.name,style.label],...values,index===0?teacher.total:null]);
     });
   }
-  const notes=formReferences(model);
-  if(notes.length){
-    row();fullRow('참고사항',style.header);
-    const width=54+columns.length*7;
-    // Leave room for wrapped notes within Excel's cell length and row height limits.
-    const chunkSize=Math.min(16000,width*8);
-    for(const note of notes){
-      const characters=[...note];
-      for(let start=0;start<characters.length;start+=chunkSize){
-        const chunk=characters.slice(start,start+chunkSize);
-        const units=chunk.reduce((sum,ch)=>sum+(ch.charCodeAt(0)>127?2:1),0);
-        fullRow(chunk.join(''),style.note,16*(1+Math.ceil(units/width)));
-      }
+  function noteSection(heading,content,minLines=1){
+    fullRow(heading,style.header);
+    for(const text of noteCells(cleanXml(content))){
+      // Estimate wrapping in digit widths using the merged columns and a 16 pt line height.
+      const lines=wrapText(text,noteWidth,excelCharWidth).length;
+      const height=16*Math.max(minLines,lines)+4;
+      const rowCount=Math.ceil(height/409);
+      fullRow(text,style.note,Math.ceil(height/rowCount),rowCount);
     }
   }
-  const widths=[[1,1,18],[2,2,28],...(columns.length?[[3,last,7]]:[]),[last+1,last+1,8]];
+  const notes=formReferences(model);
+  row();
+  if(notes.length)noteSection('참고사항',notes.join('\n'));
+  noteSection('요청사항',model.request,2);
   return xml(`<worksheet xmlns="${main}">
     <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
-    <sheetViews><sheetView workbookViewId="0"><pane xSplit="2" topLeftCell="C1" activePane="topRight" state="frozen"/><selection pane="topRight" activeCell="C1" sqref="C1"/></sheetView></sheetViews>
     <cols>${widths.map(([min,max,width])=>`<col min="${min}" max="${max}" width="${width}" customWidth="1"/>`).join('')}</cols>
     <sheetData>${rows.join('')}</sheetData>
     <mergeCells count="${merges.length}">${merges.map(ref=>`<mergeCell ref="${ref}"/>`).join('')}</mergeCells>
@@ -159,7 +181,7 @@ export function allocationExcel(state,departments,isUnsaved){
   const names=sheetNames(departments);
   const sheets=departments.map((department,index)=>{
     const model=currentFormModel(state,department.id,isUnsaved(department.id));
-    return [`xl/worksheets/sheet${index+1}.xml`,worksheet(model,department.status)];
+    return [`xl/worksheets/sheet${index+1}.xml`,worksheet(model)];
   });
   const relationship=(id,type,target)=>`<Relationship Id="rId${id}" Type="${relationships}/${type}" Target="${target}"/>`;
   const rels=body=>xml(`<Relationships xmlns="${packageNs}/relationships">${body}</Relationships>`);
