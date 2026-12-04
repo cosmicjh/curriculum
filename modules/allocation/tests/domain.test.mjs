@@ -121,29 +121,31 @@ test('optional request fields validate and round-trip with older backups',()=>{
   assert.equal(S.departmentPart(updated,'d1').department.request,copy.departments[0].request);
 });
 
-test('requests appear in the filled print model while blank forms and transfer formats omit them',()=>{
+test('requests fill the current print box and leave the blank print box empty',()=>{
   const state=demoState(),request='가상 요청 <검토>\n'+'가'.repeat(1900);
   state.departments[0].request=request;
   state.departments[0].status='locked';
-  assert.match(P.currentFormSvg(state,'d1'),/참고사항[\s\S]*요청사항: 가상 요청 &lt;검토&gt;/);
-  assert.equal((P.currentFormSvg(state,'d1').match(/가{3,}/g)||[]).join('').length,1900);
-  assert.doesNotMatch(P.blankFormSvg(state,'d1'),/요청사항|가상 요청/);
+  const current=P.currentFormSvg(state,'d1'),blank=P.blankFormSvg(state,'d1');
+  assert.match(current,/<title>가상국어 교과 시수배당표<\/title>/);
+  assert.match(blank,/<title>가상국어 교과 시수배당표<\/title>/);
+  assert.match(current,/>요청사항<\/text>[\s\S]*>가상 요청 &lt;검토&gt;<\/text>/);
+  assert.equal((current.match(/가{3,}/g)||[]).join('').length,1900);
+  assert.match(blank,/>요청사항<\/text>/);
+  assert.doesNotMatch(blank,/참고사항|가상 요청/);
   assert.doesNotMatch(C.csv(state,'d1'),/가상 요청/);
   assert.doesNotMatch(JSON.stringify(C.timetableTransfer(state)),/가상 요청/);
 });
 
-test('filled print continues reference lines on full-size pages in at least 7 pt',()=>{
+test('filled print fits all request lines in a single landscape A4 SVG',()=>{
   const state=demoState();
   state.departments[0].request=Array.from({length:50},(_,index)=>'가상 확인 항목 '+(index+1)).join('\n');
-  const pages=P.currentFormSvg(C.assertState(state),'d1').match(/<svg[\s\S]*?<\/svg>/g);
-  assert.equal(pages.length,2);
-  assert.match(pages[0],/개설 과목/);
-  assert.doesNotMatch(pages[0],/가상 확인 항목 50/);
-  assert.match(pages[1],/가상 확인 항목 50/);
-  const lines=pages.flatMap(page=>{
-    assert.match(page,/viewBox="0 0 2810 1900" width="281mm" height="190mm"/);
-    return [...page.matchAll(/font-size="([^"]+)"[^>]*>(?:요청사항: )?가상 확인 항목 (\d+)<\/text>/g)];
-  });
-  assert.deepEqual(lines.map(match=>Number(match[2])),Array.from({length:50},(_,index)=>index+1));
-  assert(lines.every(match=>Number(match[1])*0.1*72/25.4>=7));
+  const svg=P.currentFormSvg(C.assertState(state),'d1');
+  assert.equal((svg.match(/<svg\b/g)||[]).length,1);
+  assert.match(svg,/개설 과목/);
+  assert.match(svg,/viewBox="0 0 2810 1900" width="281mm" height="190mm"/);
+  assert(Number(svg.match(/data-content-bottom="([^"]+)"/)[1])<=1900);
+  assert.match(svg,/<rect class="print-table-outline" x="0" y="[^"]+" width="2810"/);
+  assert.doesNotMatch(svg,/transform="[^"]*scale/);
+  const lines=[...svg.matchAll(/>가상 확인 항목 (\d+)<\/text>/g)];
+  assert.deepEqual(lines.map(match=>Number(match[1])),Array.from({length:50},(_,index)=>index+1));
 });

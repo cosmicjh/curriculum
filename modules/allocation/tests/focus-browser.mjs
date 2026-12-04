@@ -1,4 +1,4 @@
-import {chromiumChannel,resizeViewport} from '../../../tests/browser-viewport.mjs';
+import {assertWindowed,chromiumChannel,disableFullscreen,resizeViewport} from '../../../tests/browser-viewport.mjs';
 import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
@@ -6,11 +6,14 @@ import {chromium} from 'playwright';
 import {clickMenu} from '../../../tests/navigation-helper.mjs';
 import {createHarness} from './harness.mjs';
 import {demoState} from './fixtures/demo.js';
-import {currentFormSvg} from '../shared/print.js';
+import {scaleState} from './fixtures/scale.js';
+import {blankFormModel,blankFormSvg,currentFormModel,currentFormSvg,formReferences} from '../shared/print.js';
+import * as C from '../shared/domain.js';
 import '../../../scripts/build.mjs';
 
 const dir='test-results/allocation-focus';
-await mkdir(dir,{recursive:true});
+const printDir='test-results/allocation-print-excel';
+await Promise.all([dir,printDir].map(path=>mkdir(path,{recursive:true})));
 const {XLSX}=runInNewContext(await readFile('assets/xlsx.full.min.js','utf8')+'\n;({XLSX})');
 const h=await createHarness();
 let browser;
@@ -167,13 +170,27 @@ try{
   await (await pendingExcel).saveAs(dir+'/request-sample.xlsx');
   const workbook=XLSX.read(await readFile(dir+'/request-sample.xlsx'),{type:'buffer'});
   const rows=XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]],{header:1}).flat();
-  assert(rows.indexOf('참고사항')<rows.indexOf('요청사항: 가상 요청 <검토>'));
-  assert(rows.includes('두 번째 줄 & 확인'));
+  const requestRow=rows.indexOf('요청사항');
+  assert(requestRow>=0);
+  assert.equal(rows[requestRow+1],request);
+  await action(teacher.frame,'fullscreen').click();
+  await fullscreen(teacher.page,false);
+  await assertWindowed(teacher.page);
   await teacher.frame.evaluate(()=>{window.testPrint=0;window.print=()=>window.testPrint++;});
   await action(teacher.frame,'print-current').click();await teacher.frame.waitForFunction(()=>window.testPrint===1);
   const svg=teacher.frame.locator('#print-root svg');
-  assert.match(await svg.textContent(),/참고사항.*요청사항: 가상 요청 <검토>.*두 번째 줄 & 확인/s);
+  const printTitle='가상국어 교과 시수배당표';
+  assert.equal(await svg.locator('title').textContent(),printTitle);
+  assert.match(await svg.textContent(),/요청사항.*가상 요청 <검토>.*두 번째 줄 & 확인/s);
   await writeFile(dir+'/request-print.svg',await svg.evaluate(el=>el.outerHTML));
+
+  await action(teacher.frame,'print-form').click();await teacher.frame.waitForFunction(()=>window.testPrint===2);
+  assert.equal(await svg.locator('title').textContent(),printTitle);
+  assert.match(await svg.textContent(),/요청사항/);
+  assert.doesNotMatch(await svg.textContent(),/참고사항|가상 요청|두 번째 줄/);
+  const blankBox=svg.locator('rect[stroke="#444"]');
+  assert.equal(await blankBox.count(),1);
+  assert(Number(await blankBox.getAttribute('height'))>=56+2*30);
 
   const fixture=demoState();
   fixture.departments[0].request='가상 <검토> & 확인\u0000\u0001\u000b\uD800\uFFFE😀';
@@ -184,27 +201,88 @@ try{
   },xmlSvg);
   assert.equal(parsed.error,undefined);
   assert.equal(parsed.root,'svg');
-  assert.match(parsed.text,/요청사항: 가상 <검토> & 확인😀/);
+  assert.match(parsed.text,/요청사항.*가상 <검토> & 확인😀/s);
 
   const longRequest=Array.from({length:50},(_,index)=>'가상 확인 항목 '+(index+1)).join('\n');
   await field.fill(longRequest);
-  await action(teacher.frame,'print-current').click();await teacher.frame.waitForFunction(()=>window.testPrint===2);
-  assert.equal(await svg.count(),2);
-  assert.match(await svg.last().textContent(),/가상 확인 항목 50/);
-  const notes=svg.locator('text').filter({hasText:/가상 확인 항목/});
-  const sizes=await notes.evaluateAll(lines=>lines.map(line=>Number(line.getAttribute('font-size'))));
-  assert.equal(sizes.length,50);
-  const minPointSize=Math.min(...sizes)*0.1*72/25.4;
-  assert(minPointSize>=7);
+  await action(teacher.frame,'print-current').click();await teacher.frame.waitForFunction(()=>window.testPrint===3);
+  assert.equal(await svg.count(),1);
+  assert.match(await svg.textContent(),/현재 입력본 · 미저장 내용 포함.*가상 확인 항목 50/s);
+  assert.equal(await svg.locator('text').filter({hasText:/가상 확인 항목/}).count(),50);
+
+  const stress=scaleState(2);
+  stress.departments[0].request=longRequest;
+  for(const group of stress.groups.filter(group=>group.courseId.startsWith('d1-'))){
+    C.rebuildGroup(stress,group.id,2,2);
+  }
+  C.assertState(stress);
   const preview=await teacher.page.context().newPage();
   try{
-    const css=await readFile('modules/allocation/app/workbook.css','utf8');
-    const markup=await teacher.frame.locator('#print-root').innerHTML();
-    await preview.setContent('<style>'+css+'</style><div id="print-root">'+markup+'</div>');
-    const pdf=await preview.pdf({preferCSSPageSize:true});
-    const pages=(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length;
-    assert.equal(pages,2);
-    console.log('PASS A4 요청사항 50줄: '+pages+'페이지 · 본문 최소 '+minPointSize.toFixed(2)+'pt · SVG XML 파싱 성공');
+    await disableFullscreen(preview);
+    await preview.goto('about:blank');
+    await assertWindowed(preview);
+    assert.equal(await preview.evaluate(()=>document.fullscreenEnabled),false);
+    const fonts=`<link rel="stylesheet" href="${origin}/assets/font.css">`;
+    fixture.departments[0].request='W'.repeat(400);
+    await preview.setContent(fonts+currentFormSvg(fixture,'d1'));
+    await preview.evaluate(async()=>{await document.fonts.ready;});
+    const wideLines=await preview.locator('svg text').filter({hasText:/^W+$/}).evaluateAll(lines=>lines.map(line=>{
+      const box=line.getBBox();
+      return {text:line.textContent,right:box.x+box.width};
+    }));
+    assert.equal(wideLines.map(line=>line.text).join(''),fixture.departments[0].request);
+    assert(wideLines.every(line=>line.right<=2810));
+    const css=(await Promise.all(['assets/ui.css','modules/allocation/app/workbook.css'].map(path=>readFile(path,'utf8')))).join('\n');
+    await preview.emulateMedia({media:'print'});
+    const cases=[
+      {mode:'regular-blank',markup:blankFormSvg(fixture,'d1'),model:blankFormModel(fixture,'d1')},
+      {mode:'blank',markup:blankFormSvg(stress,'d1'),model:blankFormModel(stress,'d1')},
+      {mode:'current',markup:currentFormSvg(stress,'d1',true),model:currentFormModel(stress,'d1',true)}
+    ];
+    for(const {mode,markup,model} of cases){
+      const content=await preview.evaluate(markup=>{
+        const doc=new DOMParser().parseFromString(markup,'image/svg+xml');
+        return {error:doc.querySelector('parsererror')?.textContent,title:doc.querySelector('title')?.textContent,
+          lines:[...doc.querySelectorAll('text')].map(text=>text.textContent),
+          bottom:Number(doc.documentElement.getAttribute('data-content-bottom'))};
+      },markup);
+      assert.equal(content.error,undefined);
+      assert.equal(content.title,model.department+' 교과 시수배당표');
+      assert(content.lines.includes(content.title));
+      assert(content.bottom>0&&content.bottom<=1900);
+      const referenceRow=content.lines.indexOf('참고사항'),requestRow=content.lines.indexOf('요청사항');
+      assert(requestRow>=0);
+      if(mode==='regular-blank')assert.equal(referenceRow,-1);
+      else{
+        assert(referenceRow>=0&&requestRow-referenceRow>8);
+        assert.equal(content.lines.slice(referenceRow+1,requestRow).join(''),formReferences(model).join(''));
+      }
+      assert.deepEqual(content.lines.slice(requestRow+1),mode==='current'?longRequest.split('\n'):[]);
+      const sample=mode!=='regular-blank';
+      if(sample)await writeFile(printDir+'/'+mode+'.svg',markup);
+      await preview.setContent('<!doctype html><meta charset="utf-8">'+fonts+'<style>'+css+'</style><div id="print-root">'+markup+'</div>');
+      await preview.evaluate(async()=>{await document.fonts.ready;});
+      const geometry=await preview.locator('#print-root svg').evaluate(sheet=>{
+        const outline=sheet.querySelector('.print-table-outline');
+        const widthRatio=outline.getBoundingClientRect().width/sheet.getBoundingClientRect().width;
+        const sizes=[...sheet.querySelectorAll('text')].map(text=>Number(text.getAttribute('font-size')));
+        return {widthRatio,minPointSize:Math.min(...sizes)*0.1*72/25.4};
+      });
+      assert(geometry.widthRatio>=0.95,mode+' table width');
+      if(mode==='current'){
+        assert(geometry.minPointSize>0,mode+' minimum type size');
+        const requestColumns=await preview.locator('svg text').filter({hasText:/^가상 확인 항목 \d+$/})
+          .evaluateAll(lines=>new Set(lines.map(line=>line.getAttribute('x'))).size);
+        assert(requestColumns>=2);
+      }
+      const pdf=await preview.pdf({path:sample?printDir+'/'+mode+'.pdf':undefined,preferCSSPageSize:true,printBackground:true});
+      const raw=pdf.toString('latin1');
+      assert.equal((raw.match(/\/Type\s*\/Page\b/g)||[]).length,1,mode);
+      const box=/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/.exec(raw);
+      assert(box&&Math.abs(Number(box[1])-842)<1&&Math.abs(Number(box[2])-595)<1,mode+' A4 landscape');
+      console.log(`PASS ${mode} A4 가로 1페이지 · 표 폭 ${(geometry.widthRatio*100).toFixed(1)}% · 최소 글자 ${geometry.minPointSize.toFixed(2)}pt`);
+    }
+    console.log('PASS 참고사항 다수와 요청사항 50줄: 두 인쇄 A4 가로 각 1페이지 · SVG XML 파싱');
   }finally{await preview.close();}
   await field.fill(request);
   await teacher.page.reload();

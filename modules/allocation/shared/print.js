@@ -22,22 +22,28 @@ function blankFormModel(state,deptId){
   return {department:department.name,school:state.school.name,year:state.school.year,semester:state.school.semester,columns,plans,notes,teacherCount,rowsPerTeacher:4,blankRowCount:teacherCount*4};
 }
 
-const textUnits=value=>[...String(value)].reduce((sum,ch)=>sum+(/[\u1100-\uffff]/.test(ch)?1:.58),0);
-function wrapReference(value,width,size){
-  const lines=[];let line='';
-  for(const word of value.split(/\s+/)){
-    const candidate=line?line+' '+word:word;
-    if(textUnits(candidate)*size<=width){line=candidate;continue;}
-    if(line)lines.push(line);
-    line='';
-    let units=0;
-    for(const ch of word){
-      const next=textUnits(ch);
-      if((units+next)*size>width){lines.push(line);line='';units=0;}
-      line+=ch;units+=next;
+function printCharWidth(ch){
+  if(ch.codePointAt(0)>127||/[MWmw@%&]/.test(ch))return 1;
+  return /[A-Z]/.test(ch)?0.75:0.65;
+}
+const textUnits=value=>[...value].reduce((sum,ch)=>sum+printCharWidth(ch),0);
+function wrapText(value,width,charWidth){
+  return value.split(/\r\n?|\n/).flatMap(source=>{
+    const lines=[];
+    let line='',units=0;
+    for(const word of source.match(/\s+|\S+/g)||[]){
+      const wordUnits=[...word].reduce((sum,ch)=>sum+charWidth(ch),0);
+      if(line&&units+wordUnits>width&&word.trim()){
+        lines.push(line);line='';units=0;
+      }
+      for(const ch of word){
+        const next=charWidth(ch);
+        if(line&&units+next>width){lines.push(line);line='';units=0;}
+        line+=ch;units+=next;
+      }
     }
-  }
-  if(line)lines.push(line);return lines;
+    return [...lines,line];
+  });
 }
 
 function currentFormModel(state,deptId,unsaved=false){
@@ -66,43 +72,98 @@ function currentFormModel(state,deptId,unsaved=false){
     return {id:teacher.id,name:teacher.name,isLead:Boolean(teacher.isLead),rows,total:C.teacherHours(state,teacher.id)};
   });
   if(!teachers.length)teachers.push({id:'',name:'',isLead:false,rows:[{name:'',values:model.columns.map(()=>({hours:null,split:false,pending:false,unavailable:true})),total:0}],total:0});
-  const request=state.departments.find(d=>d.id===deptId).request;
-  if(request?.trim())extraNotes.push(...('요청사항: '+request).split(/\r?\n/));
-  return {...model,filled:true,unsaved:Boolean(unsaved),teachers,teacherCount:teachers.length,rowCount:C.sum(teachers.map(t=>t.rows.length)),blankRowCount:C.sum(teachers.map(t=>t.rows.filter(r=>!r.name).length)),extraNotes};
+  const request=state.departments.find(d=>d.id===deptId).request??'';
+  return {...model,filled:true,unsaved:Boolean(unsaved),teachers,teacherCount:teachers.length,rowCount:C.sum(teachers.map(t=>t.rows.length)),blankRowCount:C.sum(teachers.map(t=>t.rows.filter(r=>!r.name).length)),extraNotes,request};
 }
 
 function formReferences(model){
   return [...model.notes.map(note=>`${note.course} (${note.grade}학년) | ${note.sections.map(g=>`${g.parent}: ${g.slots.map(s=>`${s.label} ${s.hours}시간`).join(' + ')} (합계 ${g.total}시간)`).join(' / ')}`),...(model.extraNotes||[])];
 }
 
+function noteColumns(lines,width,font,columns){
+  const runs=[];
+  let rows=0;
+  const columnWidth=width/columns;
+  const fitsColumn=line=>textUnits(line)*font<=columnWidth-48;
+  // Keep wide lines on their own. Set consecutive short lines in column-major reading order.
+  for(let start=0;start<lines.length;){
+    let end=start+1,count=1;
+    if(columns>1&&fitsColumn(lines[start])){
+      while(end<lines.length&&fitsColumn(lines[end]))end++;
+      count=Math.min(columns,end-start);
+    }
+    const lineCount=Math.ceil((end-start)/count);
+    const usedColumns=Math.ceil((end-start)/lineCount);
+    runs.push({lines:lines.slice(start,end),row:rows,lineCount,width:width/usedColumns});
+    rows+=lineCount;
+    start=end;
+  }
+  return {runs,rows};
+}
+
 function formSvg(model){
   const W=2810,H=1900,left=175,subject=350,total=105,start=120,gap=24,header=60,bodyRows=model.filled?model.rowCount:model.blankRowCount;
   const n=model.columns.length,cw=(W-left-subject-total)/Math.max(1,n),xSubject=left,xClasses=left+subject,xTotal=W-total;
-  // One SVG unit is 0.1 mm on the landscape A4 page, so 26 units print at 7.37 pt.
-  const referenceFont=model.filled?26:22,referenceStep=model.filled?34:30;
-  const allReferences=formReferences(model).flatMap(line=>wrapReference(cleanXml(line),W-48,referenceFont));
-  const firstPageReferences=model.filled?allReferences.slice(0,Math.floor((440-56)/referenceStep)):allReferences;
-  const referenceScale=model.filled?1:Math.min(1,440/(56+firstPageReferences.length*referenceStep));
-  const referenceBoxHeight=lines=>(56+lines.length*referenceStep)*referenceScale;
-  const referenceHeight=firstPageReferences.length?24+referenceBoxHeight(firstPageReferences):0;
-  const budget=H-start-40-header*2-gap-referenceHeight,scale=Math.min(1,budget/(model.plans.length*30+bodyRows*20)),planHeight=30*scale,rowHeight=Math.min(64,(budget-model.plans.length*planHeight)/bodyRows);
+  const referenceTexts=formReferences(model).map(cleanXml);
+  const requestText=cleanXml(model.request??'');
+  const freeHeight=H-40-start-header*2-gap;
+  const noteGap=24,noteHeading=36,notePadding=20;
+  const preferredRowHeight=30;
+  const preferredTableHeight=(model.plans.length+bodyRows)*preferredRowHeight;
+  const noteBoxHeight=(rows,step)=>noteHeading+notePadding+rows*step;
+  function fitPage(scale){
+    const font=(model.filled?26:22)*scale,step=30*scale;
+    const wrapNote=value=>wrapText(value,(W-48)/font,printCharWidth);
+    const referenceLines=referenceTexts.flatMap(wrapNote);
+    const requestLines=requestText?wrapNote(requestText):[];
+    let references=noteColumns(referenceLines,W,font,1),request=noteColumns(requestLines,W,font,1);
+    for(let columns=1;columns<=5;columns++){
+      if(columns>1){
+        const nextReferences=noteColumns(referenceLines,W,font,columns);
+        const nextRequest=noteColumns(requestLines,W,font,columns);
+        if(nextReferences.rows<references.rows)references=nextReferences;
+        if(nextRequest.rows<request.rows)request=nextRequest;
+      }
+      const referenceHeight=references.rows?noteGap+noteBoxHeight(references.rows,step):0;
+      const requestHeight=noteGap+noteBoxHeight(Math.max(2,request.rows),step);
+      const tableHeight=freeHeight-referenceHeight-requestHeight;
+      if(tableHeight>=preferredTableHeight*scale)return {scale,font,step,references,request,tableHeight};
+    }
+  }
+  let layout=fitPage(1);
+  if(!layout){
+    let min=0.5,max=1;
+    while(!(layout=fitPage(min))){max=min;min/=2;}
+    // Find the largest row and note sizes that fit together at the page's full width.
+    for(let index=0;index<12;index++){
+      const candidate=(min+max)/2,fit=fitPage(candidate);
+      if(fit){layout=fit;min=candidate;}else max=candidate;
+    }
+  }
+  const planHeight=preferredRowHeight*layout.scale;
+  const rowHeight=Math.min(64,(layout.tableHeight-model.plans.length*planHeight)/bodyRows);
   const shapes=[],text=[];
   const rect=(x,y,w,h,fill='white',stroke='#777')=>shapes.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`);
-  const label=(value,x,y,width,size=24,anchor='middle')=>{
+  const label=(value,x,y,width,size=24,anchor='middle',weight)=>{
     const content=String(value??'');if(!content)return;
     const estimate=textUnits(content)*size,available=Math.max(4,width-12),fit=estimate>available?` textLength="${available}" lengthAdjust="spacingAndGlyphs"`:'';
-    text.push(`<text x="${anchor==='start'?x+6:x+width/2}" y="${y}" font-size="${size}" text-anchor="${anchor}" dy="${size*.35}"${fit}>${escape(content)}</text>`);
+    const fontWeight=weight?` font-weight="${weight}"`:'';
+    text.push(`<text x="${anchor==='start'?x+6:x+width/2}" y="${y}" font-size="${size}" text-anchor="${anchor}" dy="${size*.35}"${fontWeight}${fit}>${escape(content)}</text>`);
   };
-  const cell=(x,y,w,h,value='',fill='white',size=24)=>{rect(x,y,w,h,fill);label(value,x,y+h/2,w,Math.min(size,h*.72));};
-  text.push(`<text x="${W/2}" y="40" font-size="40" font-weight="600" text-anchor="middle">${escape(model.department)} 교과 시수배당 ${model.filled?'입력 내용':'입력 양식'}</text>`);
+  const cell=(x,y,w,h,value='',fill='white',size=24)=>{
+    rect(x,y,w,h,fill);label(value,x,y+h/2,w,Math.min(size,h*.86));
+  };
+  const title=model.department+' 교과 시수배당표';
+  label(title,0,26,W,40,'middle',600);
   label(`${model.school?model.school+' · ':''}${model.year}학년도 ${model.semester}학기`,0,86,W,24,'start');
   if(model.filled)text.push(`<text x="${W}" y="86" font-size="22" text-anchor="end" dy="7.7">${model.unsaved?'현재 입력본 · 미저장 내용 포함':'현재 입력본'}</text>`);
   let y=start;
+  const headerCell=(x,y,w,h,value,size=24)=>cell(x,y,w,h,value,'#efefef',Math.min(size,h*.72));
   const headers=(first,second)=>{
-    cell(0,y,left,header,first,'#efefef');cell(xSubject,y,subject,header,second,'#efefef');
+    headerCell(0,y,left,header,first);headerCell(xSubject,y,subject,header,second);
     const bands=[];for(const col of model.columns){const band=bands.at(-1);if(band?.grade===col.grade)band.count++;else bands.push({grade:col.grade,count:1});}
-    let offset=0;for(const band of bands){cell(xClasses+offset*cw,y,band.count*cw,26,`${band.grade}학년`,'#efefef',20);offset+=band.count;}
-    model.columns.forEach((col,i)=>cell(xClasses+i*cw,y+26,cw,34,col.caption,'#efefef',23));cell(xTotal,y,total,header,'합계','#efefef');y+=header;
+    let offset=0;for(const band of bands){headerCell(xClasses+offset*cw,y,band.count*cw,26,`${band.grade}학년`,20);offset+=band.count;}
+    model.columns.forEach((col,i)=>headerCell(xClasses+i*cw,y+26,cw,34,col.caption,23));headerCell(xTotal,y,total,header,'합계');y+=header;
   };
   headers('학년','개설 과목');
   for(const plan of model.plans){cell(0,y,left,planHeight,`${plan.grade}학년`);cell(xSubject,y,subject,planHeight,plan.name,'white',25);plan.hours.forEach((hours,i)=>cell(xClasses+i*cw,y,cw,planHeight,hours??'',plan.split[i]?'#dedede':hours===null?'#fafafa':'white'));cell(xTotal,y,total,planHeight,plan.total);y+=planHeight;}
@@ -129,37 +190,34 @@ function formSvg(model){
     shapes.push(`<path d="M0 ${teacherY}H${W}" fill="none" stroke="#555" stroke-width="1.6"/>`);
   }
   }
-  shapes.push(`<rect x="0" y="${blankStart}" width="${W}" height="${y-blankStart}" fill="none" stroke="#555" stroke-width="1.6"/>`);
-  function drawReferences(lines,top){
-    shapes.push(`<rect x="1.5" y="${top}" width="${W-3}" height="${referenceBoxHeight(lines)}" fill="#fafafa" stroke="#444" stroke-width="3"/>`);
-    shapes.push(`<rect x="3" y="${top+1.5}" width="${W-6}" height="${36*referenceScale-1.5}" fill="#eaeaea"/>`);
-    shapes.push(`<path d="M1 ${top+36*referenceScale}H${W-1}" fill="none" stroke="#aaa" stroke-width="1"/>`);
-    text.push(`<text x="20" y="${top+18*referenceScale}" font-size="${25*referenceScale}" font-weight="600" dy="${25*referenceScale*.35}">참고사항</text>`);
-    let lineY=top+36*referenceScale;
-    for(const line of lines){
-      label(line,14,lineY+15*referenceScale,W-28,referenceFont*referenceScale,'start');
-      lineY+=referenceStep*referenceScale;
+  shapes.push(`<rect class="print-table-outline" x="0" y="${blankStart}" width="${W}" height="${y-blankStart}" fill="none" stroke="#555" stroke-width="1.6"/>`);
+  function drawNote(heading,note,top,minLines=0){
+    const height=noteBoxHeight(Math.max(minLines,note.rows),layout.step);
+    shapes.push(`<rect x="1.5" y="${top}" width="${W-3}" height="${height}" fill="#fafafa" stroke="#444" stroke-width="3"/>`);
+    shapes.push(`<rect x="3" y="${top+1.5}" width="${W-6}" height="${noteHeading-1.5}" fill="#eaeaea"/>`);
+    const bodyTop=top+noteHeading;
+    shapes.push(`<path d="M1 ${bodyTop}H${W-1}" fill="none" stroke="#aaa" stroke-width="1"/>`);
+    text.push(`<text x="20" y="${top+18}" font-size="25" font-weight="600" dy="8.75">${heading}</text>`);
+    for(const {lines,row,lineCount,width} of note.runs){
+      const runTop=bodyTop+row*layout.step;
+      lines.forEach((line,index)=>{
+        const column=Math.floor(index/lineCount);
+        const lineY=runTop+(index%lineCount+0.5)*layout.step;
+        label(line,column*width+14,lineY,width-28,layout.font,'start');
+      });
+      for(let index=lineCount;index<lines.length;index+=lineCount){
+        const x=index/lineCount*width;
+        shapes.push(`<path d="M${x} ${runTop}v${lineCount*layout.step}" fill="none" stroke="#ddd" stroke-width="1"/>`);
+      }
     }
-    return top+referenceBoxHeight(lines);
+    return top+height;
   }
-  function svgPage(bottom,continued=false){
-    const purpose=continued?'참고사항 계속':model.filled?'현재 입력 내용':'빈 시수배당 양식';
-    const title=continued?'참고사항 계속':model.filled?'입력 내용':'입력 양식';
-    const rowCounts=continued?'':` data-teachers="${model.teacherCount}" data-blank-rows="${model.blankRowCount}" data-rows="${bodyRows}"`;
-    return `<svg xmlns="http://www.w3.org/2000/svg" class="blank-print-sheet${model.filled?' filled-print-sheet':''}" role="img" aria-label="${escape(model.department)} ${purpose}" viewBox="0 0 ${W} ${H}" width="281mm" height="190mm"${rowCounts} data-content-bottom="${bottom}" style="font-family:'Pretendard Variable',Pretendard,-apple-system,BlinkMacSystemFont,'Segoe UI','Malgun Gothic',sans-serif;color:#111"><title>${escape(model.department)} 시수배당 ${title}</title><g>${shapes.join('')}</g><g fill="#111">${text.join('')}</g></svg>`;
-  }
-  if(firstPageReferences.length)y=drawReferences(firstPageReferences,y+24);
-  const pages=[svgPage(y)];
-  const continuationLines=Math.floor((H-start-40-56)/referenceStep);
-  for(let i=firstPageReferences.length;i<allReferences.length;i+=continuationLines){
-    shapes.length=0;text.length=0;
-    label(model.department+' 교과 시수배당 참고사항 계속',0,44,W,34);
-    const bottom=drawReferences(allReferences.slice(i,i+continuationLines),start);
-    pages.push(svgPage(bottom,true));
-  }
-  return pages.join('');
+  if(layout.references.rows)y=drawNote('참고사항',layout.references,y+noteGap);
+  y=drawNote('요청사항',layout.request,y+noteGap,2);
+  const purpose=model.filled?'현재 입력 내용':'빈 시수배당 양식';
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="blank-print-sheet${model.filled?' filled-print-sheet':''}" role="img" aria-label="${escape(model.department)} ${purpose}" viewBox="0 0 ${W} ${H}" width="281mm" height="190mm" data-teachers="${model.teacherCount}" data-blank-rows="${model.blankRowCount}" data-rows="${bodyRows}" data-content-bottom="${y}" style="font-family:'Pretendard Variable',Pretendard,-apple-system,BlinkMacSystemFont,'Segoe UI','Malgun Gothic',sans-serif;color:#111"><title>${escape(title)}</title><g>${shapes.join('')}</g><g fill="#111" xml:space="preserve">${text.join('')}</g></svg>`;
 }
 
 function blankFormSvg(state,deptId){return formSvg(blankFormModel(state,deptId));}
 function currentFormSvg(state,deptId,unsaved=false){return formSvg(currentFormModel(state,deptId,unsaved));}
-export {blankFormModel,blankFormSvg,currentFormModel,currentFormSvg,formReferences};
+export {blankFormModel,blankFormSvg,currentFormModel,currentFormSvg,formReferences,wrapText};
