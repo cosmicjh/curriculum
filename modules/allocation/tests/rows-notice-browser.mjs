@@ -56,9 +56,9 @@ try{
   browser=await chromium.launch({headless:true,channel:chromiumChannel});
   async function pageFor(role,blockStorage=false){
     const context=await browser.newContext({viewport,screen:viewport});
+    await disableFullscreen(context);
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     if(blockStorage){
-      await disableFullscreen(context);
       await context.addInitScript(()=>{
         if(window!==window.top)Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Blocked in fixture','SecurityError');}});
       });
@@ -78,15 +78,8 @@ try{
     await frame.locator('.teacher-row').first().waitFor();
     return frame;
   }
-  async function leaveFullscreen(page,frame){
-    if(await page.evaluate(()=>Boolean(document.fullscreenElement))){
-      await frame.getByRole('button',{name:'나가기',exact:true}).click();
-      await page.waitForFunction(()=>!document.fullscreenElement);
-    }
+  async function reloadTeacher(page){
     await assertWindowed(page);
-  }
-  async function reloadTeacher(page,frame){
-    await leaveFullscreen(page,frame);
     await page.reload();
     return openWorkbook(page);
   }
@@ -132,7 +125,7 @@ try{
   assert(await access.isChecked());
   await noticeField.fill(notice);
   await admin.screenshot({path:dir+'/admin-school-settings.png',animations:'disabled'});
-  await leaveFullscreen(admin,adminFrame);
+  await assertWindowed(admin);
   await assertBridgeDenied(admin,{wrongWindow:true});
   await assertBridgeDenied(admin,{noSession:true});
   await checkUi(admin,'school-settings',dir,await (await admin.locator('#course-pane iframe:visible').elementHandle()).contentFrame());
@@ -161,7 +154,7 @@ try{
   assert(await openNotice(adminFrame).isHidden());
   await schoolSettings.click();
 
-  teacherFrame=await reloadTeacher(teacher,teacherFrame);
+  teacherFrame=await reloadTeacher(teacher);
   const popup=openNotice(teacherFrame),dismiss=popup.getByRole('checkbox',{name:'오늘 다시 보지 않음',exact:true});
   await popup.waitFor();
   assert.equal(await popup.locator('.entry-notice-text').textContent(),notice);
@@ -172,11 +165,11 @@ try{
   await close.press('Escape');
   await popup.waitFor({state:'hidden'});
   assert(await teacherFrame.locator('[data-view=sheet]').evaluate(button=>button===document.activeElement));
-  await leaveFullscreen(teacher,teacherFrame);
+  await assertWindowed(teacher);
   await menu(teacher,'timetable');
   await openWorkbook(teacher);
   assert(await popup.isHidden());
-  teacherFrame=await reloadTeacher(teacher,teacherFrame);
+  teacherFrame=await reloadTeacher(teacher);
   await popup.waitFor();
   await dismiss.check();
   await close.click();
@@ -194,7 +187,7 @@ try{
       return value;
     };
   });
-  teacherFrame=await reloadTeacher(teacher,teacherFrame);
+  teacherFrame=await reloadTeacher(teacher);
   await teacher.waitForFunction(()=>document.querySelector('#course-pane iframe:not([hidden])')?.contentWindow.noticeDismissalRead==='1');
   assert(await popup.isHidden());
   await teacher.addInitScript(()=>{
@@ -205,22 +198,21 @@ try{
       };
     }
   });
-  teacherFrame=await reloadTeacher(teacher,teacherFrame);
+  teacherFrame=await reloadTeacher(teacher);
   await popup.waitFor();
   await dismiss.check();
-  await leaveFullscreenAfterNotice();
-  async function leaveFullscreenAfterNotice(){
-    if(await popup.isVisible())await close.click();
+  await closeEntryNotice();
+  async function closeEntryNotice(){
+    await close.click();
     await popup.waitFor({state:'hidden'});
-    await leaveFullscreen(teacher,teacherFrame);
   }
 
   const changed=notice+'\n변경된 안내';
   await setNotice(changed);
-  teacherFrame=await reloadTeacher(teacher,teacherFrame);
+  teacherFrame=await reloadTeacher(teacher);
   await popup.waitFor();
   assert.equal(await popup.locator('.entry-notice-text').textContent(),changed);
-  await leaveFullscreenAfterNotice();
+  await closeEntryNotice();
   const blocked=await pageFor('teacher',true),blockedFrame=await openWorkbook(blocked);
   const blockedPopup=openNotice(blockedFrame);
   await blockedPopup.waitFor();
