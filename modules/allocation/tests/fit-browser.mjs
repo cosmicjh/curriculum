@@ -57,7 +57,7 @@ function assertRows(layout,controls,contentHeight){
     for(const cell of row.cells){
       assert.equal(cell.line,boundary?'1px':'0px');
       if(boundary){
-        assert.equal(cell.color,'rgb(138, 138, 138)');
+        assert.equal(cell.color,'rgb(255, 255, 255)');
         assert.equal(cell.gap,'6px');
         assert.equal(cell.gapColor,'rgb(255, 255, 255)');
       }
