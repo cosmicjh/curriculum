@@ -83,7 +83,7 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .allocation-table .lead-teacher input[type=checkbox]{appearance:auto;accent-color:#444;width:12px;min-width:12px;height:12px;margin:0;padding:0;flex:0 0 auto}
 .teacher-identity .delete-teacher{flex:none;padding:0;font-size:12px}
 .allocation-table .teacher-sum{vertical-align:top;padding-top:12px;font-weight:500}
-.allocation-table .teacher-start>td{position:relative;height:calc(var(--subject-row-height) + 7px);border-top:1px solid #8a8a8a;padding-top:6px}
+.allocation-table .teacher-start>td{position:relative;height:calc(var(--subject-row-height) + 7px);border-top:1px solid #fff;padding-top:6px}
 .allocation-table .teacher-start>.teacher-sum{padding-top:18px}
 .allocation-table .teacher-start>td:is(.sticky-teacher,.sticky-subject){position:sticky}
 .allocation-table .teacher-start>td::before{content:"";position:absolute;inset:0 -1px auto 0;height:6px;background:#fff;pointer-events:none}
