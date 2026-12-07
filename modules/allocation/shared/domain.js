@@ -226,6 +226,7 @@ function validateSchool(state, value, courseIndex=null) {
 function assertState(state) {
   if(!state||state.schemaVersion!==1||!state.school) throw new Error('지원하지 않는 백업 파일입니다.');
   if(state.requestsOpen!==undefined&&typeof state.requestsOpen!=='boolean') throw new Error('교사 요청사항 작성 허용은 체크 값이어야 합니다.');
+  if(state.notice!==undefined&&(typeof state.notice!=='string'||state.notice.length>2000)) throw new Error('진입 안내는 2,000자 이하로 입력하세요.');
   const keys=['departments','teachers','courses','groups','assignments','unmapped','history'];
   for(const key of keys) if(!Array.isArray(state[key])) throw new Error(`백업의 ${key} 데이터가 올바르지 않습니다.`);
   if(!state.departments.length) throw new Error('교과군이 한 개 이상 필요합니다.');

@@ -73,7 +73,8 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .allocation-table input:focus,.allocation-table select:focus{outline:none;border-color:transparent;box-shadow:none;background:transparent}
 .allocation-table input:disabled,.allocation-table select:disabled{opacity:1;color:#666;background:transparent}
 .allocation-table select[data-edit=course-name]{height:22px;font-weight:500}
-.allocation-table .teacher-row>td{height:34px}
+.allocation-table .teacher-row{--subject-row-height:34px}
+.allocation-table .teacher-row>td{height:var(--subject-row-height)}
 .allocation-table .teacher-name-cell{padding-inline:4px;vertical-align:top}
 .teacher-identity{display:flex;align-items:center;gap:3px;min-width:0}
 .allocation-table .teacher-identity>input{flex:1;width:0;min-width:0;height:24px;padding:0 2px;text-align:left;border:0;border-bottom:1px solid #e2e2e2;font-size:12px}
@@ -81,8 +82,12 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .lead-teacher{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;white-space:nowrap;font-size:12px;color:#595959;cursor:pointer}
 .allocation-table .lead-teacher input[type=checkbox]{appearance:auto;accent-color:#444;width:12px;min-width:12px;height:12px;margin:0;padding:0;flex:0 0 auto}
 .teacher-identity .delete-teacher{flex:none;padding:0;font-size:12px}
-.allocation-table .teacher-start>td{border-top:1px solid #e2e2e2}
 .allocation-table .teacher-sum{vertical-align:top;padding-top:12px;font-weight:500}
+.allocation-table .teacher-start>td{position:relative;height:calc(var(--subject-row-height) + 7px);border-top:1px solid #8a8a8a;padding-top:6px}
+.allocation-table .teacher-start>.teacher-sum{padding-top:18px}
+.allocation-table .teacher-start>td:is(.sticky-teacher,.sticky-subject){position:sticky}
+.allocation-table .teacher-start>td::before{content:"";position:absolute;inset:0 -1px auto 0;height:6px;background:#fff;pointer-events:none}
+.allocation-table .teacher-start>.large-cell::after{top:9px}
 .allocation-table .total-head{color:#666;background:#fafafa}
 .allocation-table .sum-cell,.allocation-table :is(.plan-cell,.assignment-cell,.pending-cell,.large-cell):not(.allocation-ready){color:#555;background:#ececec}
 .allocation-table .inactive-cell,.allocation-table .unopened-cell{background:#d6d6d6}
@@ -105,6 +110,11 @@ input:focus,select:focus{border-color:#777;box-shadow:none}
 .new-course-actions button{padding:5px 8px;margin-right:7px;font-size:12px}
 .allocation-table td.active-cell{position:relative;z-index:2;outline:none;box-shadow:inset 0 0 0 2px #595959}
 .allocation-table td:focus-within:not(.active-cell){outline:none;box-shadow:inset 0 0 0 1px #aaa}
+.allocation-table .teacher-start>td:is(.active-cell,:focus-within){box-shadow:none;--cell-ring:1px #aaa}
+.allocation-table .teacher-start>td.active-cell{--cell-ring:2px #595959}
+.allocation-table .teacher-start>td:is(.active-cell,:focus-within)::before{
+  inset:6px 0 0;height:auto;background:transparent;box-shadow:0 -6px #fff,inset 0 0 0 var(--cell-ring)
+}
 .sheet-dock{display:flex;align-items:flex-end;gap:8px;padding-right:12px;flex-shrink:0;min-width:0;border-top:1px solid #e6e6e6;background:#fff}
 .sheet-tabs{flex:1;min-width:0;display:flex;align-items:center;gap:4px;padding:7px 20px;overflow:auto;white-space:nowrap;scrollbar-width:thin}
 /* Keep the admin entry at the bottom right, outside the scrolling department tabs. */
@@ -224,6 +234,13 @@ body.row-order-dragging,body.row-order-dragging *{cursor:grabbing!important;user
 #row-drop-line{position:fixed;z-index:10001;height:3px;background:#555;pointer-events:none}
 #row-drop-line::before{content:'';position:absolute;left:0;top:-3px;width:9px;height:9px;border-radius:50%;background:#555}
 .row-order-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.course-setting-check{display:flex;align-items:center;gap:8px;width:fit-content;font-size:13px;cursor:pointer}
+.course-setting-check input{appearance:auto;width:16px;height:16px;margin:0;accent-color:#444}
+.course-setting-check:has(#course-teacher-access){margin:0 0 16px}
+#course-teacher-access-status{margin:-8px 0 16px}
+#entry-notice{width:100%;resize:vertical;margin-top:4px}
+.entry-notice .entry-notice-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;margin:0 0 18px}
+.entry-notice :is(.dialog-error,.dialog-footer){display:none}
 @media print{#row-drag-ghost,#row-drop-line,.row-order-sr,.row-drag-handle{display:none!important}}
 .reset-options{display:grid;gap:10px}
 .reset-options>label{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-top:1px solid var(--ui-line);cursor:pointer}
@@ -239,8 +256,8 @@ body.row-order-dragging,body.row-order-dragging *{cursor:grabbing!important;user
 .plan-scroll::-webkit-scrollbar-thumb,.sheet-scroll::-webkit-scrollbar-thumb{background:#c5c5c5;border-radius:var(--ui-radius)}
 .allocation-table .active-context-label,.allocation-table th.active-context-section,.allocation-table td.active-plan-cell{box-shadow:inset 0 0 0 1px #888}
 .allocation-table th.active-context-section{font-weight:600}
-@media print{.allocation-table .active-context-label,.allocation-table .active-context-section,.allocation-table .active-plan-cell,.allocation-table .active-cell{box-shadow:none}}
+@media print{.allocation-table .active-context-label,.allocation-table .active-context-section,.allocation-table .active-plan-cell,.allocation-table .active-cell{box-shadow:none}.allocation-table .teacher-start>td:is(.active-cell,:focus-within)::before{box-shadow:0 -6px #fff}}
 
 
 .cell-detail{width:min(32px,100%);height:32px;line-height:1}.allocation-table .row-drag-handle{height:32px}
-@media(max-width:640px){.workbook-header{padding:2px 10px;gap:0 8px}.sheet-title-line{flex-basis:100%}.file-actions{margin-left:0;gap:0 4px}.workbook>main.page-main{padding:20px 16px}.form-grid,.dialog-body .form-grid{grid-template-columns:1fr}.panel-head{flex-wrap:wrap}.page-heading{display:block}.sheet-dock{align-items:center}.sheet-tabs{padding:0 8px}.allocation-table button{min-height:44px;height:auto}.allocation-table .row-drag-handle{min-width:24px}.allocation-table .cell-detail{position:static;width:100%;height:auto}.cell-button{height:auto}.allocation-table .teacher-row>td{height:46px}.course-cell-tools{flex-wrap:wrap;gap:4px}.allocation-table .subject-heading .header-add{min-height:44px}.dialog-head,.dialog-body{padding:20px}.dialog-footer{padding:10px 20px}.issue-row{flex-wrap:wrap}}
+@media(max-width:640px){.workbook-header{padding:2px 10px;gap:0 8px}.sheet-title-line{flex-basis:100%}.file-actions{margin-left:0;gap:0 4px}.workbook>main.page-main{padding:20px 16px}.form-grid,.dialog-body .form-grid{grid-template-columns:1fr}.panel-head{flex-wrap:wrap}.page-heading{display:block}.sheet-dock{align-items:center}.sheet-tabs{padding:0 8px}.allocation-table button{min-height:44px;height:auto}.allocation-table .row-drag-handle{min-width:24px}.allocation-table .cell-detail{position:static;width:100%;height:auto}.cell-button{height:auto}.allocation-table .teacher-row{--subject-row-height:46px}.course-cell-tools{flex-wrap:wrap;gap:4px}.allocation-table .subject-heading .header-add{min-height:44px}.dialog-head,.dialog-body{padding:20px}.dialog-footer{padding:10px 20px}.issue-row{flex-wrap:wrap}}
