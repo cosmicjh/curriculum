@@ -25,7 +25,7 @@ let browser;
 const errors=[];
 const menu=(page,tab)=>clickMenu(page,page.locator('#sidebar [data-tab="'+tab+'"]'));
 const workbook=page=>page.frameLocator('#course-pane iframe:visible');
-const openNotice=frame=>frame.getByRole('dialog',{name:'진입 안내',exact:true});
+const openNotice=frame=>frame.getByRole('dialog',{name:'공지사항',exact:true});
 const notice='가상 안내 <strong>본문</strong>\n교과군별 담당 시수를 확인하세요.';
 const toggleLabel='교사 시수배당표 사용 허용';
 const savePath='**/api/saveSettings';
@@ -113,7 +113,7 @@ try{
   assert(await openNotice(adminFrame).isHidden());
   const saveSchool=adminFrame.getByRole('button',{name:'학교 설정 저장',exact:true});
   const schoolSettings=adminFrame.getByRole('button',{name:'학교 설정',exact:true});
-  const noticeField=adminFrame.getByRole('textbox',{name:'진입 안내(교사)',exact:true});
+  const noticeField=adminFrame.getByRole('textbox',{name:'공지사항(교사)',exact:true});
   const preview=adminFrame.getByRole('button',{name:'미리 보기',exact:true});
   const access=adminFrame.getByRole('checkbox',{name:toggleLabel,exact:true});
 
@@ -337,6 +337,6 @@ try{
     assert(await access.evaluate(input=>input.indeterminate));
   }finally{await admin.unroute(settingsPath,failRefresh);}
   assert.deepEqual(errors,[]);
-  console.log('PASS 진입 안내 저장·백업·학교 설정 UI, 교사 모달·초점·오늘 숨기기·날짜/내용 재표시·저장소 차단, 제출/확정 잠금');
+  console.log('PASS 공지사항 저장·백업·학교 설정 UI, 교사 모달·초점·오늘 숨기기·날짜/내용 재표시·저장소 차단, 제출/확정 잠금');
   console.log('PASS 브리지 발신자·세션 제한, 커밋 전 충돌 및 커밋 후 양방향 409의 실제 값 반영, 재조회 실패 시 비활성화');
 }finally{await browser?.close();await h.close();}
