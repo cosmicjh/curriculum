@@ -5,9 +5,12 @@ import {chromiumChannel,resizeViewport} from '../../../tests/browser-viewport.mj
 import {clickMenu} from '../../../tests/navigation-helper.mjs';
 import {createHarness} from './harness.mjs';
 import {fitState} from './fixtures/fit.js';
+import {assemble} from '../server/validation.js';
+import {currentFormModel} from '../shared/print.js';
+import {allocationExcel} from '../shared/excel.js';
 import '../../../scripts/build.mjs';
 
-const dir='test-results/allocation-fit',viewport={width:1920,height:1080};
+const dir='test-results/allocation-rows-notice',viewport={width:1920,height:1080};
 const h=await createHarness(fitState());
 let browser;
 await mkdir(dir,{recursive:true});
@@ -19,7 +22,13 @@ function geometry(){
     return {boundaries:cols.map(col=>col.right),widths:cols.map(col=>col.width),
       available:table.parentElement.clientWidth,scrollWidth:table.parentElement.scrollWidth};
   });
-  const heights=id=>[...document.querySelectorAll('.teacher-row[data-teacher="'+id+'"]')].map(row=>row.getBoundingClientRect().height);
+  const rows=[...document.querySelectorAll('.teacher-row')].map(row=>{
+    const cells=[...row.cells].map(cell=>{
+      const style=getComputedStyle(cell),gap=getComputedStyle(cell,'::before');
+      return {line:style.borderTopWidth,color:style.borderTopColor,gap:gap.height,gapColor:gap.backgroundColor};
+    });
+    return {teacher:row.dataset.teacher,height:row.getBoundingClientRect().height,cells};
+  });
   const identities=[...document.querySelectorAll('.teacher-identity')].map(row=>[...row.children].map(control=>{
     const {left,right,top,bottom}=control.getBoundingClientRect();
     return {left,right,center:(top+bottom)/2};
@@ -35,21 +44,155 @@ function geometry(){
   measure.font=style.font;
   const number={textWidth:measure.measureText('12').width,
     available:input.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)};
-  return {boxes,single:heights('d1-t0'),double:heights('d1-t1'),identities,split,
+  return {boxes,rows,identities,split,
     clippedHeadings:headings.filter(th=>th.scrollWidth>th.clientWidth)
       .map(th=>({label:th.dataset.column,content:th.scrollWidth,available:th.clientWidth})),number,
     gridFont:getComputedStyle(tables[1]).fontSize,overflow:document.documentElement.scrollWidth>innerWidth,
     minButtonHeight:Math.min(...buttons.map(button=>button.getBoundingClientRect().height))};
 }
 
-function assertRows(layout,controls){
-  assert.equal(layout.single.length,1);
-  assert.equal(layout.double.length,2);
-  assert(layout.double.every(height=>Math.abs(height-layout.single[0])<=1),JSON.stringify([layout.single,layout.double]));
+function assertRows(layout,controls,contentHeight){
+  for(const [index,row] of layout.rows.entries()){
+    const boundary=index>0&&row.teacher!==layout.rows[index-1].teacher;
+    for(const cell of row.cells){
+      assert.equal(cell.line,boundary?'1px':'0px');
+      if(boundary){
+        assert.equal(cell.color,'rgb(138, 138, 138)');
+        assert.equal(cell.gap,'6px');
+        assert.equal(cell.gapColor,'rgb(255, 255, 255)');
+      }
+    }
+    assert.equal(row.height-(boundary?7:0),contentHeight,JSON.stringify(row));
+  }
+  const single=layout.rows.filter(row=>row.teacher==='d1-t4');
+  const double=layout.rows.filter(row=>row.teacher==='d1-t1');
+  assert.equal(single.length,1);
+  assert.equal(double.length,2);
+  assert(Math.abs(single[0].height-double[0].height)<=1,JSON.stringify([single[0].height,double[0].height]));
   for(const line of layout.identities){
     assert.equal(line.length,controls);
     assert(line.every((control,index)=>Math.abs(control.center-line[0].center)<1&&(!index||control.left>=line[index-1].right)));
   }
+}
+
+async function verifyBoundarySelection(frame,role){
+  const row=frame.locator('.teacher-start[data-teacher=d1-t1]');
+  const input=row.locator('[data-edit=allocation]').first();
+  await input.click();
+  const active=row.locator('td.active-cell');
+  await active.waitFor();
+  assert(await active.locator('[data-edit=allocation]').evaluate(node=>node===document.activeElement));
+  const png=await active.screenshot({path:dir+'/'+role+'-boundary-selection.png',animations:'disabled'});
+  const pixels=await frame.evaluate(async base64=>{
+    const png=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+    const image=await createImageBitmap(new Blob([png],{type:'image/png'}));
+    const canvas=new OffscreenCanvas(image.width,image.height),ctx=canvas.getContext('2d');
+    ctx.drawImage(image,0,0);
+    const pixel=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3);
+    const x=Math.floor(image.width/2),y=Math.floor(image.height/2);
+    return [pixel(x,3),pixel(x,8),pixel(x,image.height-3),pixel(1,y),pixel(image.width-3,y)];
+  },png.toString('base64'));
+  assert.deepEqual(pixels,[[255,255,255],...Array.from({length:4},()=>[89,89,89])]);
+  const select=row.locator('[data-edit=teacher-course]');
+  await select.focus();
+  const focus=await select.evaluate(node=>{
+    const cell=node.closest('td'),ring=getComputedStyle(cell,'::before');
+    return {active:cell.classList.contains('active-cell'),offset:ring.top,shadow:ring.boxShadow};
+  });
+  assert.equal(focus.active,false);
+  assert.equal(focus.offset,'6px');
+  assert.match(focus.shadow,/rgb\(170, 170, 170\) 0px 0px 0px 1px inset/);
+}
+
+async function verifySubjectOrder(page,frame){
+  const sheet=(await h.api('/workspace','GET',{},await h.login(true))).data.parts[0];
+  const rows=frame.locator('.teacher-row[data-teacher=d1-t1]');
+  const handles=rows.locator('[data-row-drag=subject]');
+  const firstId=await handles.first().getAttribute('data-id');
+  const handle=rows.locator(`[data-id="${firstId}"][data-row-drag=subject]`);
+  assert.equal(await handles.count(),2);
+  assert.match(await handle.getAttribute('aria-label'),/^가상교사 1-1 가상과목 [12] 순서 이동$/);
+  assert.equal(await frame.locator('.teacher-row[data-teacher=d1-t0] [data-row-drag=subject]').count(),0);
+  const rowsWithBlank=frame.locator('.teacher-row[data-teacher=d1-t2]');
+  assert.equal(await rowsWithBlank.locator('[data-row-drag=subject]').count(),2);
+  const blank=rowsWithBlank.locator('[data-id=d1-t2-r1][data-row-drag=subject]');
+  assert.match(await blank.getAttribute('aria-label'),/ 빈 과목 행 순서 이동$/);
+  const order=()=>rows.evaluateAll(nodes=>nodes.map(row=>row.dataset.course));
+  const orderWithBlank=()=>rowsWithBlank.evaluateAll(nodes=>nodes.map(row=>row.dataset.course));
+  const original=await order(),reversed=original.toReversed();
+
+  const dragTo=async(target,showDrop,cancel=false)=>{
+    const source=await handle.boundingBox(),destination=await target.boundingBox();
+    const line=frame.locator('#row-drop-line');
+    await page.mouse.move(source.x+source.width/2,source.y+source.height/2);
+    await page.mouse.down();
+    await page.mouse.move(source.x+source.width/2,destination.y+destination.height*.75,{steps:8});
+    await line.waitFor({state:showDrop?'visible':'hidden'});
+    if(cancel)await page.keyboard.press('Escape');
+    await page.mouse.up();
+  };
+  await dragTo(frame.locator('.teacher-row[data-teacher=d1-t2] .teacher-subject-cell').first(),false);
+  assert.deepEqual(await order(),original);
+  await dragTo(rows.last().locator('.teacher-subject-cell'),true,true);
+  assert.deepEqual(await order(),original);
+  await dragTo(rows.last().locator('.teacher-subject-cell'),true);
+  assert.deepEqual(await order(),reversed);
+
+  await handle.press('Space');
+  await handle.press('Home');
+  await handle.press('Escape');
+  assert.deepEqual(await order(),reversed);
+  await handle.press('Space');
+  await handle.press('ArrowUp');
+  await handle.press('Enter');
+  assert.deepEqual(await order(),original);
+  await handle.press('Space');
+  await handle.press('End');
+  await handle.press('Enter');
+  assert.deepEqual(await order(),reversed);
+  assert(await handle.evaluate(node=>node===document.activeElement));
+  assert.match(await frame.locator('#row-order-status').textContent(),/2번째/);
+  assert.equal(await frame.locator('.header-save').textContent(),'저장 전');
+  const blankOriginal=await orderWithBlank(),blankReordered=blankOriginal.toReversed();
+  await blank.press('Space');
+  await blank.press(blankOriginal[0]===''?'End':'Home');
+  await blank.press('Enter');
+  assert.deepEqual(await orderWithBlank(),blankReordered);
+
+  const hold=Promise.withResolvers(),pending=Promise.withResolvers(),path='**/api/courseWorkspace';
+  const gate=async route=>{
+    if(route.request().postDataJSON()?.method==='PUT'){
+      pending.resolve();
+      await hold.promise;
+    }
+    await route.fallback();
+  };
+  await page.route(path,gate);
+  try{
+    const saved=page.waitForResponse(r=>r.url().endsWith('/api/courseWorkspace')&&r.request().postDataJSON()?.path==='/sheets/d1'&&r.request().postDataJSON()?.method==='PUT');
+    await frame.locator('[data-action=save-sheet]').click();
+    await pending.promise;
+    assert(await handle.isDisabled());
+    hold.resolve();
+    assert.equal((await saved).status(),200);
+    await frame.getByText('저장됨',{exact:true}).waitFor();
+  }finally{hold.resolve();await page.unroute(path,gate);}
+
+  const {data}=await h.api('/workspace','GET',{},await h.login(true));
+  assert.deepEqual(data.parts[0].assignments,sheet.assignments);
+  assert.deepEqual(data.parts[0].teachers.find(t=>t.id==='d1-t1').rows,sheet.teachers.find(t=>t.id==='d1-t1').rows.toReversed());
+  assert.deepEqual(data.parts[0].teachers.find(t=>t.id==='d1-t2').rows,sheet.teachers.find(t=>t.id==='d1-t2').rows.toReversed());
+  const state=assemble(data.global,data.parts),printed=currentFormModel(state,'d1').teachers.find(t=>t.id==='d1-t1').rows;
+  assert.deepEqual(printed.map(row=>row.courseId),reversed);
+  const excel=new TextDecoder().decode(allocationExcel(state,state.departments,()=>false));
+  const teacherRows=excel.slice(excel.indexOf('가상교사 1-1'),excel.indexOf('가상교사 1-2'));
+  assert(teacherRows.includes(printed[0].name)&&teacherRows.indexOf(printed[0].name)<teacherRows.indexOf(printed[1].name));
+  const navigated=page.waitForEvent('framenavigated',current=>current===frame);
+  await frame.evaluate(()=>{setTimeout(()=>location.reload(),0);});
+  await navigated;
+  await rows.first().waitFor();
+  assert.deepEqual(await order(),reversed);
+  assert.deepEqual(await orderWithBlank(),blankReordered);
 }
 
 try{
@@ -94,9 +237,11 @@ try{
       assert.deepEqual(layout.clippedHeadings,[]);
       assert(layout.number.textWidth<=layout.number.available,JSON.stringify(layout.number));
       assert(layout.minButtonHeight>=32);
-      assertRows(layout,admin?4:2);
+      assertRows(layout,admin?4:2,34);
       await frame.evaluate(()=>document.fonts.ready);
       await page.screenshot({path:dir+'/'+role+'-1920x1080.png',animations:'disabled'});
+      await verifyBoundarySelection(frame,role);
+      await verifySubjectOrder(page,frame);
 
       const choice=frame.locator('[data-edit=teacher-course][data-row=d1-t2-r1]');
       await frame.evaluate(()=>{
@@ -133,10 +278,10 @@ try{
       assert.deepEqual(resized.clippedHeadings,[]);
       assert(resized.number.textWidth<=resized.number.available,JSON.stringify(resized.number));
       assert(resized.minButtonHeight>=44);
-      assertRows(resized,admin?4:2);
+      assertRows(resized,admin?4:2,46);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       const frozen=teachers.widths[0]+teachers.widths[1];
-      console.log(`PASS ${role} 48열 FHD·390px, 학급 ${fullWidth.toFixed(2)}px, 왼쪽 ${frozen}px, 교사 행 ${[...layout.single,...layout.double].join('/')}px, 전체화면 해제·창 크기 변경`);
+      console.log(`PASS ${role} 48열 FHD·390px, 학급 ${fullWidth.toFixed(2)}px, 왼쪽 ${frozen}px, 교사 행 ${layout.rows.slice(0,3).map(row=>row.height).join('/')}px, 전체화면 해제·창 크기 변경`);
 
       if(admin){
         await resizeViewport(page,viewport);

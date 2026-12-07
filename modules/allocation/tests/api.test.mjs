@@ -59,6 +59,17 @@ test('global batch CAS is atomic, invalidates old sheet versions, and is idempot
   assert.equal((await h.db.prepare('SELECT COUNT(*) AS n FROM ca_write_guards').first()).n,0);
   const nonadmin={...winner,operationId:op()};assert.equal((await h.api('/global','PUT',nonadmin,input)).status,403);
 });
+test('only administrators can save a valid entry notice in the global part',async()=>{
+  const {data:{global,globalRevision}}=await h.api('/workspace','GET',{},admin);
+  const notice='가'.repeat(2000);
+  const setting=value=>({revision:globalRevision,global:{...global,notice:value},newSheets:[],operationId:op()});
+  assert.equal((await h.api('/global','PUT',setting(notice),input)).status,403);
+  assert.equal((await h.api('/global','PUT',setting(notice+'가'),admin)).status,400);
+  assert.equal((await h.api('/global','PUT',setting(notice),admin)).status,200);
+  assert.equal((await h.api('/workspace','GET',{},input)).data.global.notice,notice);
+  assert.equal((await h.api('/global','PUT',{...setting(''),revision:globalRevision+1},admin)).status,200);
+});
+
 test('new department creation and global metadata commit together',async()=>{
   const w=(await h.api('/workspace?all=true','GET',undefined,admin)).data,part={department:{id:'d3',name:'가상신규',status:'draft',sourceTotal:null,note:''},teachers:[],courses:[],groups:[],assignments:[],unmapped:[]};
   const data={revision:w.globalRevision,global:{...w.global,departmentIds:[...w.global.departmentIds,'d3']},newSheets:[part],operationId:op()};

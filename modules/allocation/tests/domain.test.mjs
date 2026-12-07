@@ -121,6 +121,17 @@ test('optional request fields validate and round-trip with older backups',()=>{
   assert.equal(S.departmentPart(updated,'d1').department.request,copy.departments[0].request);
 });
 
+test('optional entry notice survives backup and global assembly with a 2,000 character limit',()=>{
+  const legacy=demoState();
+  assert(!Object.hasOwn(S.globalPart(legacy),'notice'));
+  assert.deepEqual(assemble(S.globalPart(legacy),[...S.parts(legacy).values()]),legacy);
+  for(const notice of [null,2000,'가'.repeat(2001)])assert.throws(()=>C.assertState({...legacy,notice}),/2,000자 이하/);
+  for(const notice of ['', '가'.repeat(2000)]){
+    const backup=C.assertState(C.upgradeState(JSON.parse(JSON.stringify({...legacy,notice}))));
+    assert.deepEqual(assemble(S.globalPart(backup),[...S.parts(backup).values()]),backup);
+  }
+});
+
 test('requests fill the current print box and leave the blank print box empty',()=>{
   const state=demoState(),request='가상 요청 <검토>\n'+'가'.repeat(1900);
   state.departments[0].request=request;

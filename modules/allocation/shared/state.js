@@ -4,8 +4,8 @@ function same(a,b){
   return JSON.stringify(a)===text;
 }
 function globalPart(s){
-  const {requestsOpen}=s;
-  return {schemaVersion:1,uiVersion:3,school:s.school,...(requestsOpen===undefined?{}:{requestsOpen}),source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};
+  const {requestsOpen,notice}=s;
+  return {schemaVersion:1,uiVersion:3,school:s.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};
 }
 const indexedStates=new WeakMap();
 function parts(s){

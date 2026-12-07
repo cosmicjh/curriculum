@@ -83,7 +83,8 @@ function handleSheetScroll(event){
 }
 document.addEventListener('scroll',handleSheetScroll,true);
 
-function render(){
+function render({keepSchoolForm=false}={}){
+  const schoolForm=keepSchoolForm&&schoolFormEdited()&&app.querySelector('#school-form');
   if(renderPause){paintPending=true;return;}paintPending=false;pendingCellPaint=[];panelPaintPending=false;
   if(rowOrderGesture||rowOrderKeyboard)cancelRowOrder();
   cancelDepartmentDrag();
@@ -126,8 +127,10 @@ function render(){
     <span class="selection-context row-order-sr" role="status"></span>
     <main id="main" class="${ui.view==='sheet'?'sheet-main':'page-main'}">${({sheet:sheetView,settings:settingsView,validation:validationView}[ui.view]??sheetView)()}</main>`);
   app.querySelector('.workbook').classList.toggle('input-mode',!admin);
+  if(schoolForm)app.querySelector('#school-form')?.replaceWith(schoolForm);
   paintDepartmentTabs();
   paintSaveState();
+  paintCourseTeacherAccess();
   paintFullscreen(window.parent.getCourseFullscreen?.(window));
   applyFrameSize();restoreSheetScroll(scroll);applyHighlight();
 }
@@ -332,17 +335,26 @@ function collapseCatalog(node){
   node.innerHTML=courseOptions(current,current?'':ui.newCourse);expandedCatalogs.delete(node);
 }
 
-// Reorder whole course records or teacher blocks within the current department.
+// Reorder courses and teachers within a department, or subjects within one teacher.
 var Order=(function(){
-function key(kind){if(!['course','teacher'].includes(kind))throw new Error('이동할 행을 확인하세요.');return kind==='course'?'courses':'teachers';}
-function move(state,kind,deptId,id,targetId,after=false){
-  const field=key(kind);C.assertDraft(state,deptId);
-  const rows=state[field].filter(row=>row.deptId===deptId),source=rows.find(row=>row.id===id),target=rows.find(row=>row.id===targetId);
-  if(!source||!target)throw new Error('현재 교과군 안에서 순서를 변경하세요.');
+const fields={course:'courses',teacher:'teachers'};
+function rows(state,kind,deptId,teacherId){
+  if(kind==='subject')return state.teachers.some(t=>t.id===teacherId&&t.deptId===deptId)?C.teacherRows(state,teacherId):[];
+  return state[fields[kind]].filter(row=>row.deptId===deptId);
+}
+function move(state,kind,deptId,teacherId,id,targetId,after=false){
+  C.assertDraft(state,deptId);
+  const current=rows(state,kind,deptId,teacherId),source=current.find(row=>row.id===id),target=current.find(row=>row.id===targetId);
+  if(!source||!target)throw new Error('이동할 행을 확인하세요.');
   if(id===targetId)return false;
-  const ordered=rows.filter(row=>row.id!==id),index=ordered.findIndex(row=>row.id===targetId)+(after?1:0);ordered.splice(index,0,source);
-  if(ordered.every((row,i)=>row.id===rows[i].id))return false;
-  let next=0;state[field]=state[field].map(row=>row.deptId===deptId?ordered[next++]:row);return true;
+  const ordered=current.filter(row=>row.id!==id),index=ordered.findIndex(row=>row.id===targetId)+(after?1:0);ordered.splice(index,0,source);
+  if(ordered.every((row,i)=>row.id===current[i].id))return false;
+  if(kind==='subject')state.teachers.find(t=>t.id===teacherId).rows=ordered;
+  else{
+    const field=fields[kind];let next=0;
+    state[field]=state[field].map(row=>row.deptId===deptId?ordered[next++]:row);
+  }
+  return true;
 }
 function drop(items,id,y){
   const source=items.find(item=>item.id===id);if(!source||!Number.isFinite(y))return null;
@@ -351,36 +363,37 @@ function drop(items,id,y){
   const before=others.find(item=>y<(item.top+item.bottom)/2),target=before||others[others.length-1];
   return {targetId:target.id,after:!before,lineY:before?target.top:target.bottom};
 }
-return {key,move,drop};
+return {rows,move,drop};
 })();
 
 let rowOrderGesture=null,rowOrderKeyboard=null,rowOrderAnimation=0;
 function assertRowOrder(kind){
-  Order.key(kind);
+  if(!['course','teacher','subject'].includes(kind))throw new Error('이동할 행을 확인하세요.');
   if(!cloud.ready||cloud.saving||cloud.loading||ui.printing||ui.view!=='sheet')throw new Error('배당표 연결 또는 저장 상태를 확인하세요.');
   if(kind==='course'&&(!cloud.admin||ui.mode!=='admin'))throw new Error('개설 과목 순서는 관리자만 변경할 수 있습니다.');
   C.assertDraft(state,dept().id);
 }
-function rowOrderHandle(kind,id,label,enabled){
-  return `<button type="button" class="row-drag-handle" data-row-drag="${kind}" data-id="${id}" aria-label="${e(label)} 순서 드래그" aria-describedby="row-order-help" aria-pressed="false" title="드래그하여 순서 변경 · 키보드: Space, 방향키, Enter" ${enabled?'':'disabled'}><svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="9" cy="8" r="1.2"/><circle cx="3" cy="13" r="1.2"/><circle cx="9" cy="13" r="1.2"/></g></svg></button>`;
+function rowOrderHandle(kind,id,label,enabled,teacherId=''){
+  return `<button type="button" class="row-drag-handle" data-row-drag="${kind}" data-id="${id}" ${teacherId?`data-teacher="${teacherId}"`:''} aria-label="${e(label)} 순서 ${kind==='subject'?'이동':'드래그'}" aria-describedby="row-order-help" aria-pressed="false" title="드래그하여 순서 변경 · 키보드: Space, 방향키, Enter" ${enabled?'':'disabled'}><svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="9" cy="8" r="1.2"/><circle cx="3" cy="13" r="1.2"/><circle cx="9" cy="13" r="1.2"/></g></svg></button>`;
 }
-function rowOrderSelector(kind,id){return `[data-row-drag="${kind}"][data-id="${id}"]`;}
-function reorderRows(kind,id,targetId,after=false,scroll=false){
+function rowOrderSelector(kind,id,teacherId){return `[data-row-drag="${kind}"][data-id="${id}"]${teacherId?`[data-teacher="${teacherId}"]`:''}`;}
+function reorderRows(kind,teacherId,id,targetId,after=false,scroll=false){
   assertRowOrder(kind);
-  const trial=C.clone(state);if(!Order.move(trial,kind,dept().id,id,targetId,after))return false;
+  const trial=C.clone(state);if(!Order.move(trial,kind,dept().id,teacherId,id,targetId,after))return false;
   cloud.context=null;
-  const changed=mutate(kind==='course'?'개설 과목 순서 변경':'교사 순서 변경',s=>Order.move(s,kind,dept().id,id,targetId,after));
-  if(changed){focusCell(rowOrderSelector(kind,id),{select:false,scroll});const rows=state[Order.key(kind)].filter(r=>r.deptId===dept().id);announceRowOrder(`${kind==='course'?'과목':'교사'} 순서를 ${rows.findIndex(r=>r.id===id)+1}번째로 변경했습니다. 교과군별 저장 버튼을 눌러 주세요.`);}
+  const label={course:'개설 과목',teacher:'교사',subject:'담당 과목'}[kind];
+  const changed=mutate(label+' 순서 변경',s=>Order.move(s,kind,dept().id,teacherId,id,targetId,after));
+  if(changed){focusCell(rowOrderSelector(kind,id,teacherId),{select:false,scroll});const rows=Order.rows(state,kind,dept().id,teacherId);announceRowOrder(`${label} 순서를 ${rows.findIndex(r=>r.id===id)+1}번째로 변경했습니다. 교과군별 저장 버튼을 눌러 주세요.`);}
   return changed;
 }
 function announceRowOrder(message){const live=document.querySelector('#row-order-status');if(live)live.textContent=message;}
-function rowOrderGeometry(kind){
+function rowOrderGeometry(kind,teacherId){
   const frame=document.querySelector(kind==='course'?'.plan-scroll':'.sheet-scroll');if(!frame)return null;
   const bounds=frame.getBoundingClientRect(),head=frame.querySelector('thead')?.getBoundingClientRect(),headers=[...frame.querySelectorAll('thead th')];
   const top=Math.min(bounds.bottom,Math.max(bounds.top,...(headers.length?headers.map(cell=>cell.getBoundingClientRect().bottom):[head?.bottom||bounds.top]))),map=new Map();
-  const selector=kind==='course'?'tr.plan-row[data-course]':'tr.teacher-row[data-teacher]';
+  const selector=kind==='course'?'tr.plan-row[data-course]':kind==='subject'?`tr.teacher-row[data-teacher="${teacherId}"]`:'tr.teacher-row[data-teacher]';
   for(const row of frame.querySelectorAll(selector)){
-    const id=kind==='course'?row.dataset.course:row.dataset.teacher,rect=row.getBoundingClientRect();
+    const id=kind==='course'?row.dataset.course:kind==='subject'?row.dataset.subjectRow:row.dataset.teacher,rect=row.getBoundingClientRect();
     const item=map.get(id);if(item){item.top=Math.min(item.top,rect.top);item.bottom=Math.max(item.bottom,rect.bottom);item.rows.push(row);}else map.set(id,{id,top:rect.top,bottom:rect.bottom,rows:[row]});
   }
   return {frame,bounds,top,items:[...map.values()]};
@@ -397,9 +410,9 @@ function cancelRowOrder(message=''){
   if(gesture){try{gesture.handle.releasePointerCapture?.(gesture.pointerId);}catch{}}
   clearRowOrderVisuals();if(message)announceRowOrder(message);
 }
-function markRowOrderSource(kind,id){
-  const geometry=rowOrderGeometry(kind);for(const item of geometry?.items||[])if(item.id===id)item.rows.forEach(row=>row.classList.add('row-order-source'));
-  document.querySelector(rowOrderSelector(kind,id))?.setAttribute('aria-pressed','true');
+function markRowOrderSource(kind,id,teacherId){
+  const geometry=rowOrderGeometry(kind,teacherId);for(const item of geometry?.items||[])if(item.id===id)item.rows.forEach(row=>row.classList.add('row-order-source'));
+  document.querySelector(rowOrderSelector(kind,id,teacherId))?.setAttribute('aria-pressed','true');
 }
 function paintRowOrderLine(geometry,drop){
   const line=document.querySelector('#row-drop-line');if(!line)return;
@@ -408,15 +421,16 @@ function paintRowOrderLine(geometry,drop){
 }
 function updateRowOrderDrop(){
   const drag=rowOrderGesture;if(!drag?.active)return;
-  const geometry=rowOrderGeometry(drag.kind);if(!geometry){drag.drop=null;return;}
+  const geometry=rowOrderGeometry(drag.kind,drag.teacherId);if(!geometry){drag.drop=null;return;}
   const {bounds,top}=geometry,inside=drag.x>=bounds.left&&drag.x<=bounds.right&&drag.y>=top&&drag.y<=bounds.bottom;
-  drag.drop=inside?Order.drop(geometry.items,drag.id,drag.y):null;
+  const {items}=geometry,insideTeacher=drag.kind!=='subject'||(drag.y>=items[0]?.top&&drag.y<items.at(-1)?.bottom);
+  drag.drop=inside&&insideTeacher?Order.drop(items,drag.id,drag.y):null;
   paintRowOrderLine(geometry,drag.drop);
   const ghost=document.querySelector('#row-drag-ghost');if(ghost){ghost.textContent=drag.label;Object.assign(ghost.style,{left:Math.max(8,Math.min(drag.x+16,window.innerWidth-230))+'px',top:Math.max(8,Math.min(drag.y+14,window.innerHeight-50))+'px'});ghost.hidden=false;}
 }
 function rowOrderTick(){
   rowOrderAnimation=0;const drag=rowOrderGesture;if(!drag?.active)return;
-  const geometry=rowOrderGeometry(drag.kind);
+  const geometry=rowOrderGeometry(drag.kind,drag.teacherId);
   if(geometry){
     const {bounds,frame,top}=geometry;
     if(drag.x>=bounds.left&&drag.x<=bounds.right&&drag.y>=top-24&&drag.y<=bounds.bottom+24){
@@ -429,12 +443,13 @@ function rowOrderTick(){
 function beginRowOrder(event){
   const handle=event.target.closest?.('[data-row-drag]');if(!handle?.dataset.rowDrag||handle.disabled||event.button!==0||event.isPrimary===false||frameDrag||dialog.open)return;
   try{
-    cancelRowOrder();const kind=handle.dataset.rowDrag,id=handle.dataset.id;assertRowOrder(kind);
+    cancelRowOrder();const {rowDrag:kind,id,teacher:teacherId}=handle.dataset;assertRowOrder(kind);
     const active=document.activeElement;if(active?.dataset?.edit&&!commitField(active)){event.preventDefault();return;}
-    flushInputPaint();const current=document.querySelector(rowOrderSelector(kind,id));if(!current||current.disabled)return;
-    const rows=state[Order.key(kind)].filter(r=>r.deptId===dept().id),item=rows.find(r=>r.id===id);if(!item||rows.length<2)return;
+    flushInputPaint();const current=document.querySelector(rowOrderSelector(kind,id,teacherId));if(!current||current.disabled)return;
+    const rows=Order.rows(state,kind,dept().id,teacherId),item=rows.find(r=>r.id===id);if(!item||rows.length<2)return;
     event.preventDefault();clearHighlight();current.focus({preventScroll:true});
-    rowOrderGesture={kind,id,deptId:dept().id,base:state,handle:current,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,x:event.clientX,y:event.clientY,active:false,drop:null,label:kind==='course'?`${item.grade}학년 ${item.name}`:C.teacherLabel(item,rows.indexOf(item))};
+    const label=kind==='subject'?current.getAttribute('aria-label').replace(/ 순서 이동$/,''):kind==='course'?`${item.grade}학년 ${item.name}`:C.teacherLabel(item,rows.indexOf(item));
+    rowOrderGesture={kind,id,teacherId,deptId:dept().id,base:state,handle:current,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,x:event.clientX,y:event.clientY,active:false,drop:null,label};
     try{current.setPointerCapture?.(event.pointerId);}catch{}
   }catch(err){event.preventDefault();toast(err.message,true);}
 }
@@ -442,14 +457,14 @@ function moveRowOrder(event){
   const drag=rowOrderGesture;if(!drag||event.pointerId!==drag.pointerId)return;
   if(state!==drag.base||dept().id!==drag.deptId){cancelRowOrder('순서 변경을 취소했습니다.');return;}
   event.preventDefault();drag.x=event.clientX;drag.y=event.clientY;
-  if(!drag.active&&Math.hypot(drag.x-drag.startX,drag.y-drag.startY)>=6){drag.active=true;document.body?.classList.add('row-order-dragging');markRowOrderSource(drag.kind,drag.id);announceRowOrder('이동할 위치에서 놓으세요. Escape로 취소합니다.');rowOrderAnimation=requestAnimationFrame(rowOrderTick);}
+  if(!drag.active&&Math.hypot(drag.x-drag.startX,drag.y-drag.startY)>=6){drag.active=true;document.body?.classList.add('row-order-dragging');markRowOrderSource(drag.kind,drag.id,drag.teacherId);announceRowOrder('이동할 위치에서 놓으세요. Escape로 취소합니다.');rowOrderAnimation=requestAnimationFrame(rowOrderTick);}
   if(drag.active)updateRowOrderDrop();
 }
 function finishRowOrder(event){
   const drag=rowOrderGesture;if(!drag||event.pointerId!==drag.pointerId)return;
   if(drag.active){event.preventDefault();drag.x=event.clientX;drag.y=event.clientY;updateRowOrderDrop();}
   const drop=drag.active?drag.drop:null,valid=state===drag.base&&dept().id===drag.deptId;cancelRowOrder();
-  if(drop&&valid){try{reorderRows(drag.kind,drag.id,drop.targetId,drop.after);}catch(err){toast(err.message,true);}}
+  if(drop&&valid){try{reorderRows(drag.kind,drag.teacherId,drag.id,drop.targetId,drop.after);}catch(err){toast(err.message,true);}}
   else if(drag.active)announceRowOrder('순서 변경을 취소했습니다.');
 }
 function rowOrderKeydown(event){
@@ -457,20 +472,20 @@ function rowOrderKeydown(event){
   const handle=event.target.closest?.('[data-row-drag]');if(!handle?.dataset.rowDrag||handle.disabled||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return;
   if(event.key==='Tab'){if(rowOrderKeyboard)cancelRowOrder('순서 변경을 취소했습니다.');return;}
   if(rowOrderGesture)return;
-  const kind=handle.dataset.rowDrag,id=handle.dataset.id;
+  const {rowDrag:kind,id,teacher:teacherId}=handle.dataset;
   try{
     assertRowOrder(kind);
     if(event.key===' '||event.key==='Enter'){
       event.preventDefault();if(event.repeat)return;
-      if(rowOrderKeyboard){const selection=rowOrderKeyboard;cancelRowOrder();if(state!==selection.base)throw new Error('내용이 변경되어 순서 변경을 취소했습니다.');if(selection.drop)reorderRows(kind,id,selection.drop.targetId,selection.drop.after,true);}
-      else{const rows=state[Order.key(kind)].filter(r=>r.deptId===dept().id);if(rows.length<2)return;rowOrderKeyboard={kind,id,handle,base:state,index:rows.findIndex(r=>r.id===id),drop:null};markRowOrderSource(kind,id);announceRowOrder('방향키로 위치를 선택하고 Enter로 적용하세요. Escape로 취소합니다.');}
+      if(rowOrderKeyboard){const selection=rowOrderKeyboard;cancelRowOrder();if(state!==selection.base)throw new Error('내용이 변경되어 순서 변경을 취소했습니다.');if(selection.drop)reorderRows(kind,teacherId,id,selection.drop.targetId,selection.drop.after,true);}
+      else{const rows=Order.rows(state,kind,dept().id,teacherId);if(rows.length<2)return;rowOrderKeyboard={kind,id,handle,base:state,index:rows.findIndex(r=>r.id===id),drop:null};markRowOrderSource(kind,id,teacherId);announceRowOrder('방향키로 위치를 선택하고 Enter로 적용하세요. Escape로 취소합니다.');}
       return;
     }
     if(!rowOrderKeyboard||!['ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
-    event.preventDefault();const selection=rowOrderKeyboard,rows=state[Order.key(kind)].filter(r=>r.deptId===dept().id),original=rows.findIndex(r=>r.id===id),index=event.key==='Home'?0:event.key==='End'?rows.length-1:Math.max(0,Math.min(rows.length-1,selection.index+(event.key==='ArrowUp'?-1:1)));
+    event.preventDefault();const selection=rowOrderKeyboard,rows=Order.rows(state,kind,dept().id,teacherId),original=rows.findIndex(r=>r.id===id),index=event.key==='Home'?0:event.key==='End'?rows.length-1:Math.max(0,Math.min(rows.length-1,selection.index+(event.key==='ArrowUp'?-1:1)));
     selection.index=index;selection.drop=index===original?null:{targetId:rows[index].id,after:index>original};
-    document.querySelector(rowOrderSelector(kind,rows[index].id))?.scrollIntoView?.({block:'nearest',inline:'nearest'});
-    const geometry=rowOrderGeometry(kind),target=geometry?.items.find(item=>item.id===selection.drop?.targetId);if(geometry)paintRowOrderLine(geometry,target?{lineY:selection.drop.after?target.bottom:target.top}:null);
+    document.querySelector(rowOrderSelector(kind,rows[index].id,teacherId))?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    const geometry=rowOrderGeometry(kind,teacherId),target=geometry?.items.find(item=>item.id===selection.drop?.targetId);if(geometry)paintRowOrderLine(geometry,target?{lineY:selection.drop.after?target.bottom:target.top}:null);
     announceRowOrder(`${rows.length}개 중 ${index+1}번째 위치. Enter로 적용하세요.`);
   }catch(err){cancelRowOrder();toast(err.message,true);}
 }
@@ -487,6 +502,7 @@ window.addEventListener('resize',()=>{if(rowOrderGesture||rowOrderKeyboard)cance
 
 function teacherRowsView(t,ti,gm,cols,admin,editable){
   const rows=gm.rows(t),unmapped=gm.unmapped(t.id),teacherLabel=C.teacherLabel(t,ti),label=e(teacherLabel);
+  const canReorder=rows.length>=2;
   const addLabel=label+' 과목 추가';
   const aliasLabel=unmapped.length?'과목 연결 '+C.sum(unmapped.map(a=>a.hours))+'h':'';
   const disabled=editable?'':'disabled';
@@ -509,13 +525,14 @@ function teacherRowsView(t,ti,gm,cols,admin,editable){
       const s=g.slots[0],h=gm.assignment(t.id,s.id)||'';
       return `<td class="assignment-cell ${ready}"><input data-edit="allocation" data-teacher="${t.id}" data-section="${s.id}" type="number" min="0" max="${s.hours}" value="${h}" aria-label="교사 ${ti+1} ${e(c.name)} ${col.label} 담당 시수" ${disabled}></td>`;
     }).join('');
-    return `<tr class="teacher-row ${ri===0?'teacher-start':''}" data-teacher="${t.id}" data-course="${r.courseId}">
+    return `<tr class="teacher-row${ri===0&&ti>0?' teacher-start':''}" data-teacher="${t.id}" data-course="${r.courseId}" data-subject-row="${r.id}">
       ${ri===0?`<td class="sticky-teacher teacher-name-cell" data-teacher="${t.id}" rowspan="${rows.length}"><div class="teacher-identity">
         ${rowOrderHandle('teacher',t.id,teacherLabel,editable&&gm.teachers.length>1)}
         <input data-edit="teacher-name" data-id="${t.id}" value="${e(t.name)}" placeholder="교사명" size="4" maxlength="50" aria-label="교사 ${ti+1} 이름" ${disabled}>
         ${admin?`<label class="lead-teacher"><input type="checkbox" data-edit="teacher-lead" data-id="${t.id}" aria-label="${label} 부장" ${t.isLead?'checked':''} ${disabled}><span>부장</span></label>${btn('delete-teacher','삭제','','delete-teacher muted',`data-id="${t.id}" aria-label="${label} 삭제" ${disabled}`)}`:''}
       </div></td>`:''}
       <td class="sticky-subject teacher-subject-cell"><div class="teacher-course-control">
+        ${canReorder?rowOrderHandle('subject',r.id,`${teacherLabel} ${c?.name??'빈 과목 행'}`,editable,t.id):''}
         ${ri===0&&aliasLabel?btn('alias','연결','','unmapped-link',`data-id="${t.id}" aria-label="${aliasLabel}" title="${aliasLabel}"`):''}
         <select data-edit="teacher-course" data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} 담당 과목" title="${e(c?`${c.name} (${c.grade}학년)`:'담당 과목 선택')}" ${disabled}>
           <option value="">담당 과목 선택</option>${gm.courses.map(x=>`<option value="${x.id}" ${x.id===r.courseId?'selected':''}>${e(x.name)} (${x.grade}학년)</option>`).join('')}
@@ -554,12 +571,90 @@ ${e(d.request)}</textarea>
   </section>`;
 }
 
-function settingsView(){return `${heading('학교 설정','학급·이동 분반 수를 설정합니다. 교과군은 하단 시트에서 추가·전환합니다.')}<section class="panel"><div class="panel-head" style="flex-wrap:wrap"><h2>학교 설정</h2>${cloud.admin?`<div class="bottom-actions" style="margin-top:0;flex-wrap:wrap">${btn('performance','성능 측정','','small')}</div>`:''}</div><div class="panel-body"><form id="school-form"><div class="form-grid"><label class="field">학교명<input name="name" value="${e(state.school.name)}" placeholder="학교명 입력" maxlength="80"></label><label class="field">학년도<input name="year" value="${state.school.year}" readonly></label><label class="field">학기<input name="semester" value="${state.school.semester}학기" readonly></label></div><div class="table-scroll spaced"><table class="grade-table"><thead><tr><th>학년</th><th>원반 수</th><th>이동수업 분반 수</th><th>이동수업 코드</th></tr></thead><tbody>${state.school.grades.map(g=>`<tr><td>${g.grade}학년</td><td><input name="class${g.grade}" aria-label="${g.grade}학년 원반 수" type="number" min="0" max="40" value="${g.classCount}" required></td><td><input name="moving${g.grade}" aria-label="${g.grade}학년 이동 분반 수" type="number" min="0" max="52" value="${g.movingCount}" required></td><td class="muted">${g.movingCount?`${g.grade}A부터 ${g.grade}${C.letter(g.movingCount)}까지`:'없음'}</td></tr>`).join('')}</tbody></table></div><p class="setting-note spaced">대형 분반의 하위 분반은 과목별로 지정합니다. 3C1·3C2를 개설해도 학년 전체 이동수업 코드 수는 증가하지 않습니다.</p><div class="bottom-actions"><button type="submit" class="primary">학교 설정 저장</button></div></form></div></section>`;}
+function settingsView(){return `${heading('학교 설정','학급·이동 분반 수를 설정합니다. 교과군은 하단 시트에서 추가·전환합니다.')}<section class="panel"><div class="panel-head" style="flex-wrap:wrap"><h2>학교 설정</h2>${cloud.admin?`<div class="bottom-actions" style="margin-top:0;flex-wrap:wrap">${btn('performance','성능 측정','','small')}</div>`:''}</div><div class="panel-body">${courseTeacherAccessView()}<form id="school-form"><div class="form-grid"><label class="field">학교명<input name="name" value="${e(state.school.name)}" placeholder="학교명 입력" maxlength="80"></label><label class="field">학년도<input name="year" value="${state.school.year}" readonly></label><label class="field">학기<input name="semester" value="${state.school.semester}학기" readonly></label></div><div class="table-scroll spaced"><table class="grade-table"><thead><tr><th>학년</th><th>원반 수</th><th>이동수업 분반 수</th><th>이동수업 코드</th></tr></thead><tbody>${state.school.grades.map(g=>`<tr><td>${g.grade}학년</td><td><input name="class${g.grade}" aria-label="${g.grade}학년 원반 수" type="number" min="0" max="40" value="${g.classCount}" required></td><td><input name="moving${g.grade}" aria-label="${g.grade}학년 이동 분반 수" type="number" min="0" max="52" value="${g.movingCount}" required></td><td class="muted">${g.movingCount?`${g.grade}A부터 ${g.grade}${C.letter(g.movingCount)}까지`:'없음'}</td></tr>`).join('')}</tbody></table></div><label class="field spaced">진입 안내(교사)<textarea id="entry-notice" name="notice" rows="4" maxlength="2000">
+${e(state.notice??'')}</textarea></label>${btn('preview-entry-notice','미리 보기','','small','aria-haspopup="dialog"')}<p class="setting-note spaced">대형 분반의 하위 분반은 과목별로 지정합니다. 3C1·3C2를 개설해도 학년 전체 이동수업 코드 수는 증가하지 않습니다.</p><div class="bottom-actions"><button type="submit" class="primary">학교 설정 저장</button></div></form></div></section>`;}
 function validationView(){const issues=C.validate(state,dept().id),labels={teacher:'이름 입력',pool:'배정 나누기',alias:'과목 연결',structure:'분반 설정',missing:'시수 배분',over:'배정 확인',empty:'분반 추가'};return `${heading(`${e(dept().name)} 배당 검증`,'미입력 항목과 분반별 시수 합계를 확인합니다.','')}<section class="panel"><div class="panel-head"><h2>확인 항목</h2>${badge(`${issues.length}개`,issues.length?'amber':'teal')}</div><div class="issue-list">${issues.map((x,i)=>`<div class="issue-row"><div class="issue-icon">${icon('alert')}</div><div class="issue-content"><strong>${e(x.title)}</strong><p>${e(x.detail)}</p></div>${btn('fix-issue',labels[x.type]??'확인','','small',`data-index="${i}"`)}</div>`).join('')||'<div class="empty">모든 확인 항목이 해결되었습니다.</div>'}</div></section><section class="panel"><div class="panel-body actions">${draft()?btn('submit','검증 후 제출','check','primary'):''}${ui.mode==='admin'&&dept().status==='submitted'?btn('approve','관리자 확정','check','primary'):''}${ui.mode==='admin'&&!draft()?btn('reopen','입력 다시 열기'):''}<span class="muted tiny">제출 후에는 입력을 다시 열기 전까지 수정을 잠급니다.</span></div></section>`;}
 
+let savingTeacherAccess=false,teacherAccessRefreshRequired=false;
+const teacherAccess=()=>window.parent.getCourseTeacherAccess?.(window);
+function courseTeacherAccessView(){
+  const enabled=teacherAccess();
+  if(enabled===undefined)return '';
+  return `<label class="course-setting-check spaced"><input type="checkbox" id="course-teacher-access" aria-describedby="course-teacher-access-status" ${enabled?'checked':''}>교사 시수배당표 사용 허용</label><p id="course-teacher-access-status" class="muted tiny" role="status" hidden></p>`;
+}
+function paintCourseTeacherAccess(enabled){
+  const input=app.querySelector('#course-teacher-access');
+  if(!input)return;
+  if(enabled!==undefined)input.checked=enabled;
+  input.indeterminate=teacherAccessRefreshRequired;
+  input.disabled=teacherAccessRefreshRequired||savingTeacherAccess||cloud.saving||cloud.loading;
+  const status=app.querySelector('#course-teacher-access-status');
+  status.hidden=!teacherAccessRefreshRequired;
+  status.textContent=teacherAccessRefreshRequired?'교사 사용 허용 설정을 확인하려면 새로고침하세요.':'';
+}
+async function saveCourseTeacherAccess(input){
+  if(!cloud.admin||savingTeacherAccess||input.disabled)return;
+  let enabled=!input.checked;
+  savingTeacherAccess=true;
+  input.disabled=true;
+  try{
+    const result=await window.parent.setCourseTeacherAccess(window,input.checked);
+    teacherAccessRefreshRequired=result.enabled===null;
+    if(!teacherAccessRefreshRequired){
+      enabled=result.enabled;
+      if(result.code==='CONFLICT')toast('설정이 변경되어 최신 값을 표시했습니다.',true);
+      else if(result.code==='SAVED_REFRESH_REQUIRED')toast('현재 교사 사용 허용 설정을 확인했습니다.');
+      else toast('교사 사용 허용 설정을 저장했습니다.');
+    }
+  }catch(err){toast(err.message,true);}
+  finally{
+    savingTeacherAccess=false;
+    paintCourseTeacherAccess(enabled);
+  }
+}
+document.addEventListener('change',event=>{
+  if(event.target.id==='course-teacher-access')void saveCourseTeacherAccess(event.target);
+});
+
 function showDialog(title,body,submit,save='적용',wide=false){dialog.className=wide?'wide':'';dialog.innerHTML=`<form id="dialog-form"><div class="dialog-head"><h2 id="dialog-title">${title}</h2>${btn('close-dialog','','close','ghost','aria-label="닫기"')}</div><div class="dialog-body">${body}</div><div id="dialog-error" class="dialog-error" role="alert"></div><div class="dialog-footer">${submit?`<button type="submit" class="primary">${save}</button>`:''}</div></form>`;document.querySelector('#dialog-form').onsubmit=async event=>{event.preventDefault();try{await submit?.(new FormData(event.currentTarget),event.currentTarget);}catch(err){document.querySelector('#dialog-error').textContent=err.message;}};if(!dialog.open)dialog.showModal();dialog.scrollTop=0;}
+function entryNoticeKey(hash){
+  const today=new Date();
+  return `course-allocation-notice:${today.getFullYear()}-${today.getMonth()+1}-${today.getDate()}:${hash}`;
+}
+function showEntryNotice(notice,hash){
+  const origin=document.activeElement,checkboxId='entry-notice-dismiss';
+  showDialog('진입 안내',`<p class="entry-notice-text">${e(notice)}</p><label class="course-setting-check"><input type="checkbox" id="${checkboxId}">오늘 다시 보지 않음</label>`);
+  dialog.classList.add('entry-notice');
+  const checkbox=dialog.querySelector('#'+checkboxId);
+  dialog.addEventListener('close',()=>{
+    if(hash&&checkbox.checked){try{localStorage.setItem(entryNoticeKey(hash),'1');}catch{}}
+    if(window.parent.getCourseFullscreen?.(window)){
+      const target=origin?.isConnected&&origin!==document.body?origin:app.querySelector('[data-view=sheet]');
+      target?.focus({preventScroll:true});
+    }
+  },{once:true});
+}
+let entryNoticeShown=false,entryNoticeTicket=0;
+async function showCourseEntryNotice(restoredNotice){
+  if(restoredNotice!==undefined)entryNoticeShown=false;
+  const notice=restoredNotice??state?.notice??'';
+  const canShow=()=>cloud.ready&&ui.mode==='input'&&!entryNoticeShown&&!dialog.open&&window.parent.getCourseFullscreen?.(window);
+  if(!canShow())return;
+  if(!notice.trim()){entryNoticeShown=true;return;}
+  const ticket=++entryNoticeTicket;
+  let hash;
+  try{
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(notice));
+    hash=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  }catch{}
+  if(ticket!==entryNoticeTicket||!canShow())return;
+  entryNoticeShown=true;
+  if(hash){try{if(localStorage.getItem(entryNoticeKey(hash))==='1')return;}catch{}}
+  showEntryNotice(notice,hash);
+}
+window.showCourseEntryNotice=showCourseEntryNotice;
 function confirmDialog(title,body,fn,save='확인'){showDialog(title,`<p>${body}</p>`,()=>{if(fn()!==false)dialog.close();},save);}
-function schoolFormEdited(){return [...app.querySelectorAll('#school-form input:not([readonly])')].some(input=>input.value!==input.defaultValue);}
+function schoolFormEdited(){return [...app.querySelectorAll('#school-form :is(input:not([readonly]),textarea)')].some(input=>input.value!==input.defaultValue);}
 function canLeaveSchoolSettings(){
   if(!schoolFormEdited())return true;
   toast('학교 설정을 먼저 저장하세요.',true);
@@ -779,7 +874,8 @@ document.addEventListener('click',async event=>{
   }
   const id=b.dataset.id;if(cloud.loading||cloud.saving){toast('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.',true);return;}if(['backup','restore','csv','timetable-transfer','timetable-sync','hours-import','server-hours','reset-data','new-teacher','delete-teacher'].includes(b.dataset.action)&&!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}
   const actions={
-    'server-hours':()=>openServerHours(),'performance':showPerformance,'reset-data':resetDialog,'print-current':printCurrentForm,'save-excel':saveExcel,
+    'server-hours':()=>openServerHours(),'performance':showPerformance,
+    'preview-entry-notice':()=>showEntryNotice(app.querySelector('#entry-notice').value),'reset-data':resetDialog,'print-current':printCurrentForm,'save-excel':saveExcel,
     'hours-import':()=>{requireImportAdmin();document.querySelector('#hours-import-file').value='';document.querySelector('#hours-import-file').click();},
 
     'new-dept':()=>deptDialog(),'rename-dept':()=>deptDialog(true),'delete-dept':deleteDepartmentDialog,'new-custom':customDialog,
@@ -902,6 +998,10 @@ function paintCellChanges(changes){
       lead?.setAttribute('aria-label',label+' 부장');
       deletion?.setAttribute('aria-label',label+' 삭제');
       if(handle){handle.setAttribute('aria-label',label+' 순서 드래그');handle.setAttribute('title','드래그하여 순서 변경 · 키보드: Space, 방향키, Enter');}
+      for(const subject of app.querySelectorAll(`[data-row-drag="subject"][data-teacher="${t.id}"]`)){
+        const course=model.courses.find(c=>c.id===subject.closest('tr').dataset.course);
+        subject.setAttribute('aria-label',`${label} ${course?.name??'빈 과목 행'} 순서 이동`);
+      }
       if(addCourse){
         addCourse.title=label+' 과목 추가';
         addCourse.setAttribute('aria-label',addCourse.title);
@@ -1024,7 +1124,19 @@ document.addEventListener('pointercancel',flushInputPaint);
 
 window.addEventListener('blur',()=>{const active=document.activeElement;if(active?.closest?.('.allocation-table')&&active.dataset.edit){commitField(active);active.blur();}if(paintPending)flushInputPaint();clearHighlight();});
 document.addEventListener('submit',async event=>{if(event.target.id!=='school-form')return;event.preventDefault();const f=new FormData(event.target),value={name:String(f.get('name')).trim(),year:state.school.year,semester:state.school.semester,grades:[1,2,3].map(grade=>({grade,classCount:Number(f.get('class'+grade)),movingCount:Number(f.get('moving'+grade))}))};
- try{await ensureAllDepartments({stableGlobal:true});if(mutate('학교·학급 구성 변경',s=>{if(s.departments.some(d=>d.status!=='draft'))throw new Error('제출·확정된 시트의 입력을 다시 연 후 수정하세요.');C.validateSchool(s,value);s.school=value;}))await saveGlobalOnly();}catch(err){toast(err.message,true);}});
+  if(!cloud.admin)return;
+ const notice=String(f.get('notice'));
+ try{
+   const schoolChanged=!S.same(state.school,value);
+   if(schoolChanged)await ensureAllDepartments({stableGlobal:true});
+   if(mutate('학교 설정 변경',s=>{
+     if(schoolChanged){
+       if(s.departments.some(d=>d.status!=='draft'))throw new Error('제출·확정된 시트의 입력을 다시 연 후 수정하세요.');
+       C.validateSchool(s,value);s.school=value;
+     }
+     if(notice||s.notice!==undefined)s.notice=notice;
+   }))await saveGlobalOnly();
+ }catch(err){toast(err.message,true);}});
 document.querySelector('#backup-file').addEventListener('change',async event=>{if(!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}const file=event.target.files[0];if(!file)return;try{if(file.size>5000000)throw new Error('파일이 너무 큽니다.');const next=C.assertState(C.upgradeState(JSON.parse(await file.text()),defaultNameHashes));await ensureAllDepartments();confirmDialog('백업 복원','현재 작업본을 교체합니다. 교과군별 저장 버튼으로 반영합니다.',()=>{if(cloud.saving||cloud.loading)throw new Error('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.');state=next;cloud.loaded=new Set(next.departments.map(d=>d.id));markDirty();render();});}catch(err){toast(err.message,true);}});
 function assertResetAdmin(){if(!cloud.admin||ui.mode!=='admin')throw new Error('관리자 모드에서 초기화하세요.');if(!cloud.ready||cloud.saving||cloud.loading||ui.printing)throw new Error('연결·저장·인쇄 상태를 확인하세요.');}
 function resetDialog(){
@@ -1091,8 +1203,8 @@ function emptyPart(department){return {department:{...department,sourceTotal:nul
 function stateFromParts(global,departments,parts,history=[]){
   const byId=new Map(parts.map(p=>[p.department.id,p]));
   const ordered=departments.map(d=>byId.get(d.id)||emptyPart(d));
-  const {requestsOpen}=global;
-  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
+  const {requestsOpen,notice}=global;
+  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
 }
 function adopt(result){
   cloud.admin=result.admin===true;ui.mode=cloud.admin?'admin':'input';
@@ -1128,14 +1240,14 @@ function mergeWorkspace(result){
   state=next;cloud.base=base;cloud.revisions=revisions;cloud.loaded=loaded;
 }
 async function initialize(){
-  try{const r=await api('/workspace');const renderStart=performance.now();adopt(r);render();metrics.render(performance.now()-renderStart);}
+  try{const r=await api('/workspace');const renderStart=performance.now();adopt(r);render();metrics.render(performance.now()-renderStart);void showCourseEntryNotice();}
   catch(err){
     cloud.ready=false;
     app.innerHTML='<div class="loading"><h1>시수배당표</h1><p role="alert">'+e(err.message)+'</p>'+btn('refresh','다시 연결')+'</div>';
   }
 }
 function paintSheetLoading(){
-  if(ui.view!=='sheet'||!app.querySelector('.sheet-main')){render();return;}
+  if(ui.view!=='sheet'||!app.querySelector('.sheet-main')){render({keepSchoolForm:true});return;}
   if(rowOrderGesture||rowOrderKeyboard)cancelRowOrder();
   cancelDepartmentDrag();
   if(departmentRename)finishDepartmentRename(false);
@@ -1167,7 +1279,7 @@ async function ensureAllDepartments({stableGlobal=false,renderAfter=true}={}){
   if(cloud.loading||cloud.saving||cloud.fullLoading)throw new Error('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.');
   cloud.fullLoading=true;cloud.loading=true;cloud.loadTicket++;paintSheetLoading();
   try{const result=await api('/workspace','GET',{all:true,departmentId:dept().id});if(stableGlobal&&result.globalRevision!==cloud.globalRevision)throw new Error('학교 설정이 다른 곳에서 변경되었습니다. 변경 내용을 확인한 뒤 다시 입력하세요.');mergeWorkspace(result);}
-  finally{cloud.fullLoading=false;cloud.loading=false;if(renderAfter)render();}
+  finally{cloud.fullLoading=false;cloud.loading=false;if(renderAfter)render({keepSchoolForm:true});}
 }
 function markDirty(ids=null,includeGlobal=true){
   if(includeGlobal)cloud.globalDirty=!S.same(S.globalPart(state),cloud.globalBase);
@@ -1192,7 +1304,11 @@ function paintSaving(){
     for(const control of document.querySelectorAll('#app button,#app input,#app select,#app textarea')){
       if(!saveDisabled.has(control))saveDisabled.set(control,control.disabled);control.disabled=true;
     }
-  }else{for(const [control,disabled] of saveDisabled)control.disabled=disabled;saveDisabled.clear();}
+  }else{
+    for(const [control,disabled] of saveDisabled)control.disabled=disabled;
+    saveDisabled.clear();
+    paintCourseTeacherAccess();
+  }
   app.setAttribute('aria-busy',String(cloud.saving));paintSaveState();
 }
 function prepareSave(){
@@ -1225,7 +1341,7 @@ async function saveGlobalOnly(){
 function refreshServer(){
   if(cloud.saving||cloud.loading||ui.printing)return;
   const load=async()=>{cloud.loading=true;cloud.loadTicket++;render();try{adopt(await api('/workspace','GET',{departmentId:dept().id}));render();toast('불러왔습니다.');}catch(err){toast(err.message,true);}finally{cloud.loading=false;render();}};
-  if(cloud.dirty.size||cloud.globalDirty)confirmDialog('최신 내용 불러오기','저장 전 변경을 버리고 서버 내용을 불러옵니다.',()=>{load();});else if(!cloud.ready)initialize();else load();
+  if(cloud.dirty.size||cloud.globalDirty||schoolFormEdited())confirmDialog('최신 내용 불러오기','저장 전 변경을 버리고 서버 내용을 불러옵니다.',()=>{load();});else if(!cloud.ready)initialize();else load();
 }
 
 await initialize();
