@@ -98,7 +98,7 @@ async function saveGlobal(s,data,session,now) {
   for(const part of added){boundedJson(part,'교과군 자료');parts.set(part.department.id,part);}
   const ordered=data.global.departmentIds.map(id=>parts.get(id));
   validateGlobal(data.global,ordered);
-  if(!S.same(oldGlobal.school,data.global.school) && rows.some(r=>JSON.parse(r.payload).department.status!=='draft'))
+  if(!S.sameSchoolLayout(oldGlobal.school,data.global.school) && rows.some(r=>JSON.parse(r.payload).department.status!=='draft'))
     fail(400,'sheet_locked','제출·확정된 배당표의 입력을 다시 연 후 학교 설정을 수정하세요.');
   for(const id of removed)
     if(parts.get(id).department.status!=='draft')fail(400,'sheet_locked','제출·확정된 교과군을 삭제할 수 없습니다.');
