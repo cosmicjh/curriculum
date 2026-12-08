@@ -140,7 +140,7 @@ async function verifyBoundarySelection(frame,role){
   await input.click();
   const active=row.locator('td.active-cell');
   await active.waitFor();
-  assert(await active.locator('[data-edit=allocation]').evaluate(node=>node===document.activeElement));
+  await active.locator('[data-edit=allocation]').and(frame.locator(':focus')).waitFor({timeout:3000});
   const png=await active.screenshot({path:dir+'/'+role+'-boundary-selection.png',animations:'disabled'});
   const pixels=await frame.evaluate(async base64=>{
     const png=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
@@ -209,7 +209,7 @@ async function verifySubjectOrder(page,frame){
   await handle.press('End');
   await handle.press('Enter');
   assert.deepEqual(await order(),reversed);
-  assert(await handle.evaluate(node=>node===document.activeElement));
+  await handle.and(frame.locator(':focus')).waitFor({timeout:3000});
   assert.match(await frame.locator('#row-order-status').textContent(),/2번째/);
   assert.equal(await frame.locator('.header-save').textContent(),'저장 전');
   const blankOriginal=await orderWithBlank(),blankReordered=blankOriginal.toReversed();
@@ -311,7 +311,7 @@ try{
       await choice.focus();
       await choice.selectOption('d1-c3');
       assert.equal(await choice.inputValue(),'d1-c3');
-      assert(await choice.evaluate(select=>document.activeElement===select));
+      await choice.and(frame.locator(':focus')).waitFor({timeout:3000});
       await frame.getByRole('button',{name:'가상교사 1-2 과목 추가',exact:true}).click();
       assert.equal(await frame.locator('.teacher-row[data-teacher=d1-t2][data-course=""]').count(),1);
       assert(await frame.evaluate(()=>window.fitPlan.isConnected&&window.fitNeighbor.isConnected));

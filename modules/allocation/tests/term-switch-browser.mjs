@@ -124,7 +124,7 @@ try{
   await checkUi(page,'term-switch',directory,frame);
   await confirm.click();
   await dialog.waitFor({state:'hidden'});
-  assert.equal(await frame.evaluate(()=>document.activeElement.dataset.action),'switch-term');
+  await switchButton.and(frame.locator(':focus')).waitFor({timeout:3000});
   assert.equal(await termLabel.textContent(),'2026학년도 2학기');
   assert.equal(await frame.locator('.platform-term').count(),0);
   const restored=(await get('/state')).data.state;

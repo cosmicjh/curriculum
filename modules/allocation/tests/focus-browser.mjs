@@ -104,16 +104,16 @@ try{
   const manager=await login('admin');
   await geometry(manager.page,manager.frame,true);
   const dataMenu=action(manager.frame,'data-menu'),menuItems=manager.frame.getByRole('menuitem');
-  const isFocused=locator=>locator.evaluate(button=>document.activeElement===button);
+  const waitForFocus=locator=>locator.and(manager.frame.locator(':focus')).waitFor({timeout:3000});
   await dataMenu.press('ArrowDown');
   assert.equal(await dataMenu.getAttribute('aria-expanded'),'true');
   assert.deepEqual(await menuItems.evaluateAll(items=>items.map(item=>item.dataset.action)),
     ['server-hours','hours-import','refresh','backup','restore','csv','timetable-transfer','timetable-sync','reset-data']);
-  assert(await isFocused(menuItems.first()));
-  await menuItems.first().press('ArrowDown');assert(await isFocused(menuItems.nth(1)));
-  await menuItems.nth(1).press('End');assert(await isFocused(menuItems.last()));
-  await menuItems.last().press('Home');assert(await isFocused(menuItems.first()));
-  await menuItems.first().press('Escape');assert(await isFocused(dataMenu));
+  await waitForFocus(menuItems.first());
+  await menuItems.first().press('ArrowDown');await waitForFocus(menuItems.nth(1));
+  await menuItems.nth(1).press('End');await waitForFocus(menuItems.last());
+  await menuItems.last().press('Home');await waitForFocus(menuItems.first());
+  await menuItems.first().press('Escape');await waitForFocus(dataMenu);
   assert.equal(await dataMenu.getAttribute('aria-expanded'),'false');
   await dataMenu.click();await manager.frame.locator('.sheet-overview').click();
   assert.equal(await dataMenu.getAttribute('aria-expanded'),'false');
