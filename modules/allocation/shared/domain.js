@@ -155,6 +155,72 @@ function mapSourceName(state, deptId, sourceName, targetCourseId) {
   state.unmapped = state.unmapped.filter(a => !(a.deptId === deptId && a.sourceName === sourceName));
   course.aliases = [...new Set([...(course.aliases ?? []), sourceName])];
 }
+function gradeHourLimits({grade, movingCount, weeklyHours, blockHours, blockHoursByCode}) {
+  const codes=Array.from({length:movingCount},(_,i)=>letter(i+1));
+  const check=(value,min,max,label)=>{
+    if(!Number.isInteger(value)||value<min||value>max)
+      throw new Error(`${grade}학년 ${label}은(는) ${min}~${max}의 정수로 입력하세요.`);
+  };
+  if(weeklyHours!==undefined)check(weeklyHours,0,60,'주당 교과 시수');
+  if(blockHours!==undefined)check(blockHours,1,20,'기본 블록 학점');
+  if(blockHoursByCode!==undefined){
+    if(!blockHoursByCode||typeof blockHoursByCode!=='object'||Array.isArray(blockHoursByCode))
+      throw new Error(`${grade}학년 코드별 예외를 확인하세요.`);
+    for(const [code,hours] of Object.entries(blockHoursByCode)){
+      if(!codes.includes(code))throw new Error(`${grade}학년 이동수업 코드에 ${code}이(가) 없습니다.`);
+      check(hours,1,20,`${code} 블록 학점`);
+    }
+  }
+  const blocks=new Map();
+  for(const code of codes){
+    const hours=blockHoursByCode?.[code]??blockHours;
+    if(hours!==undefined)blocks.set(grade+code,hours);
+  }
+  const common=weeklyHours!==undefined&&blocks.size===codes.length
+    ? weeklyHours-sum([...blocks.values()]) : undefined;
+  if(common<0)throw new Error(`${grade}학년 이동수업 블록 학점 합이 주당 교과 시수를 초과합니다.`);
+  return {common,blocks};
+}
+function hourLimitIssues(state, deptId, teacherId) {
+  const limits=new Map();
+  for(const grade of state.school.grades){
+    if(grade.weeklyHours===undefined&&grade.blockHours===undefined&&grade.blockHoursByCode===undefined)continue;
+    const {common,blocks}=gradeHourLimits(grade);
+    if(common!==undefined||blocks.size)limits.set(Number(grade.grade),{common,blocks});
+  }
+  if(!limits.size)return [];
+  const teachers=teachersOf(state,deptId).filter(t=>!teacherId||t.id===teacherId);
+  const totals=new Map(teachers.map(t=>[t.id,new Map()]));
+  const courseGrades=new Map(coursesOf(state,deptId).map(c=>[c.id,Number(c.grade)]));
+  const slots=new Map(),thresholds=new Map();
+  function add(key,{teacherId,hours}){
+    const buckets=totals.get(teacherId);
+    if(buckets)buckets.set(key,(buckets.get(key)??0)+Number(hours));
+  }
+  for(const g of state.groups){
+    const grade=courseGrades.get(g.courseId),limit=limits.get(grade);
+    if(!limit)continue;
+    const key=g.kind==='homeroom'?grade:g.label;
+    const threshold=g.kind==='homeroom'?limit.common:limit.blocks.get(g.label);
+    if(threshold===undefined)continue;
+    thresholds.set(key,threshold);
+    for(const slot of g.slots)slots.set(slot.id,key);
+    for(const entry of g.legacy)add(key,entry);
+  }
+  for(const a of state.assignments)if(slots.has(a.sectionId))add(slots.get(a.sectionId),a);
+  const issues=[];
+  for(const t of teachers)for(const [key,hours] of totals.get(t.id)){
+    const limit=thresholds.get(key);
+    if(hours<=limit)continue;
+    const common=typeof key==='number';
+    issues.push({
+      type:common?'hour-limit-common':'hour-limit-block',deptId:t.deptId,teacherId:t.id,
+      ...(common?{grade:key}:{code:key}),hours,limit,title:teacherLabel(t),
+      detail:common?`${key}학년 숫자 학급 ${hours}시간 (가능 ${limit}시간)`:`${key} ${hours}시간 (블록 ${limit}학점)`
+    });
+  }
+  return issues;
+}
 function validate(state, deptId) {
   const issues = [], cs = coursesOf(state, deptId);
   for(const t of teachersOf(state,deptId))if(!t.name.trim()&&teacherHours(state,t.id)>0)issues.push({type:'teacher',deptId:t.deptId,teacherId:t.id,title:'교사명 미입력',detail:`${teacherHours(state,t.id)}시간이 배정된 교사 행의 이름을 입력하세요.`});
@@ -175,6 +241,7 @@ function validate(state, deptId) {
     const records=state.unmapped.filter(a=>(!deptId||a.deptId===deptId)&&a.sourceName===name);
     issues.push({type:'alias',deptId:records[0].deptId,sourceName:name,title:`${name}: 원본 과목명 연결 필요`,detail:`${sum(records.map(a=>a.hours))}시간의 교사별 원본 배정을 보관 중입니다. 대응하는 과목을 확인하세요.`});
   }
+  if(state.enforceHourLimits===true)issues.push(...hourLimitIssues(state,deptId));
   return issues;
 }
 function changeStatus(state, deptId, status) {
@@ -215,7 +282,10 @@ function removeGroup(state, groupId) {
 function validateSchool(state, value, courseIndex=null) {
   if(!value||typeof value.name!=='string'||!Array.isArray(value.grades)) throw new Error('학교 설정이 올바르지 않습니다.');
   integer(value.year,2000,2100);integer(value.semester,1,2);
-  for(const x of value.grades) {integer(x.grade,1,3);integer(x.classCount,0,40);integer(x.movingCount,0,52);}
+  for(const x of value.grades) {
+    integer(x.grade,1,3);integer(x.classCount,0,40);integer(x.movingCount,0,52);
+    gradeHourLimits(x);
+  }
   if(value.grades.length!==3||new Set(value.grades.map(x=>x.grade)).size!==3) throw new Error('1·2·3학년을 모두 설정하세요.');
   for(const g of state.groups) {
     const c=courseIndex?courseIndex.get(g.courseId):state.courses.find(c=>c.id===g.courseId),cfg=value.grades.find(x=>x.grade===c.grade);
@@ -227,6 +297,7 @@ function assertState(state) {
   if(!state||state.schemaVersion!==1||!state.school) throw new Error('지원하지 않는 백업 파일입니다.');
   if(state.requestsOpen!==undefined&&typeof state.requestsOpen!=='boolean') throw new Error('교사 요청사항 작성 허용은 체크 값이어야 합니다.');
   if(state.notice!==undefined&&(typeof state.notice!=='string'||state.notice.length>2000)) throw new Error('공지사항은 2,000자 이하로 입력하세요.');
+  if(state.enforceHourLimits!==undefined&&typeof state.enforceHourLimits!=='boolean') throw new Error('시수 제한 차단은 체크 값이어야 합니다.');
   const keys=['departments','teachers','courses','groups','assignments','unmapped','history'];
   for(const key of keys) if(!Array.isArray(state[key])) throw new Error(`백업의 ${key} 데이터가 올바르지 않습니다.`);
   if(!state.departments.length) throw new Error('교과군이 한 개 이상 필요합니다.');
@@ -370,4 +441,4 @@ function csv(state, deptId) {
   return '\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n');
 }
 
-export {timetableTransfer,clone,teacherLabel,normalizeName,nameHash,upgradeState,sum,uid,letter,integer,coursesOf,groupsOf,teachersOf,groupOfSection,allocated,isSplitGroup,teacherHours,metrics,assertDraft,setAssignment,rebuildGroup,groupPlan,setSectionPlan,setGroupPlan,resolvePool,mapSourceName,validate,changeStatus,addCourse,addGroup,removeGroup,validateSchool,assertState,teacherRows,addTeacher,setTeacherName,addTeacherRow,setTeacherRow,teacherCourseHours,removeTeacherRow,setPlannedCell,updateTeacherGroup,removeCourse,csv};
+export {timetableTransfer,clone,teacherLabel,normalizeName,nameHash,upgradeState,sum,uid,letter,integer,coursesOf,groupsOf,teachersOf,groupOfSection,allocated,isSplitGroup,teacherHours,metrics,assertDraft,setAssignment,rebuildGroup,groupPlan,setSectionPlan,setGroupPlan,resolvePool,mapSourceName,gradeHourLimits,hourLimitIssues,validate,changeStatus,addCourse,addGroup,removeGroup,validateSchool,assertState,teacherRows,addTeacher,setTeacherName,addTeacherRow,setTeacherRow,teacherCourseHours,removeTeacherRow,setPlannedCell,updateTeacherGroup,removeCourse,csv};

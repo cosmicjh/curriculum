@@ -44,6 +44,100 @@ test('submission validation, locking and reopening preserve data',()=>{
   const state=demoState();assert.equal(C.validate(state,'d1').length,0);C.changeStatus(state,'d1','submitted');
   assert.throws(()=>C.setTeacherName(state,'teacher-d1','가상변경'));C.changeStatus(state,'d1','locked');C.changeStatus(state,'d1','draft');C.setTeacherName(state,'teacher-d1','가상변경');
 });
+test('hour limits sum each teacher’s numeric classes per grade, including legacy hours',()=>{
+  const state=demoState(),grade=state.school.grades[1],teacher='teacher-d1';
+  Object.assign(grade,{weeklyHours:9,blockHours:3,blockHoursByCode:{B:2}});
+  const first=C.addGroup(state,'course-d1','2-1','homeroom',2);
+  C.setAssignment(state,first.slots[0].id,teacher,2);
+  const course=C.addCourse(state,{deptId:'d1',grade:2,name:'가상 두 번째 과목',baseHours:2});
+  const second=C.addGroup(state,course.id,'2-2','homeroom',3);
+  C.setAssignment(state,second.slots[0].id,teacher,2);
+  assert.equal(C.gradeHourLimits(grade).common,4);
+  assert.deepEqual(C.hourLimitIssues(state,'d1'),[]);
+  const colleague=C.addTeacher(state,'d1','가상동료');
+  const colleagueGroup=C.addGroup(state,'course-d1','2-2','homeroom',1);
+  C.setAssignment(state,colleagueGroup.slots[0].id,colleague.id,1);
+  assert.deepEqual(C.hourLimitIssues(state,'d1'),[]);
+  Object.assign(state.school.grades[0],{weeklyHours:6,blockHours:2});
+  const otherGrade=C.addCourse(state,{deptId:'d1',grade:1,name:'가상 1학년 과목',baseHours:2});
+  const otherGroup=C.addGroup(state,otherGrade.id,'1-1','homeroom',2);
+  C.setAssignment(state,otherGroup.slots[0].id,teacher,2);
+  assert.deepEqual(C.hourLimitIssues(state,'d1'),[]);
+  C.setAssignment(state,second.slots[0].id,teacher,3);
+  C.rebuildGroup(state,second.id,2,2);
+  C.assertState(state);
+  const [issue]=C.hourLimitIssues(state,'d1');
+  assert.deepEqual([issue.type,issue.teacherId,issue.grade,issue.hours,issue.limit],['hour-limit-common',teacher,2,5,4]);
+  assert.deepEqual(C.hourLimitIssues(state,'d2'),[]);
+  delete grade.blockHours;
+  assert.deepEqual(C.hourLimitIssues(state,'d1'),[]);
+});
+test('block limits allow 2+1 and sum across courses, sub-sections and legacy allocations',()=>{
+  const state=demoState(),grade=state.school.grades[1],teacher='teacher-d1';
+  Object.assign(grade,{blockHours:4,blockHoursByCode:{A:3}});
+  const first=state.groups[0];
+  first.slots[0].hours=2;
+  C.setAssignment(state,first.slots[0].id,teacher,2);
+  const course=C.addCourse(state,{deptId:'d1',grade:2,name:'가상 결합 과목',baseHours:1});
+  const second=C.setSectionPlan(state,course.id,{grade:2,label:'2A',kind:'moving'},[{label:'2A1',hours:1},{label:'2A2',hours:1}]);
+  C.setAssignment(state,second.slots[0].id,teacher,1);
+  assert.deepEqual(C.hourLimitIssues(state,'d1'),[]);
+  C.setAssignment(state,second.slots[1].id,teacher,1);
+  const summarize=()=>C.hourLimitIssues(state,'d1').map(({type,code,hours,limit})=>[type,code,hours,limit]);
+  assert.deepEqual(summarize(),[['hour-limit-block','2A',4,3]]);
+  C.rebuildGroup(state,first.id,2,2);
+  C.assertState(state);
+  assert.deepEqual(summarize(),[['hour-limit-block','2A',4,3]]);
+  delete state.school.grades[1].blockHours;
+  assert.deepEqual(summarize(),[['hour-limit-block','2A',4,3]]);
+  delete state.school.grades[1].blockHoursByCode;
+  assert.deepEqual(summarize(),[]);
+});
+test('optional hour settings validate and roundtrip with legacy backups',()=>{
+  const old=demoState(),state=C.clone(old);
+  assert.deepEqual(C.assertState(C.upgradeState(old)),old);
+  assert.deepEqual(C.hourLimitIssues(old,'d1'),[]);
+  assert.equal('enforceHourLimits' in S.globalPart(old),false);
+  assert.equal('enforceHourLimits' in assemble(S.globalPart(old),[S.departmentPart(old,'d1')]),false);
+  state.school.grades[0]={grade:1,classCount:2,movingCount:0,weeklyHours:0};
+  state.school.grades[1]={grade:2,classCount:2,movingCount:27,weeklyHours:60,blockHours:1,blockHoursByCode:{AA:20}};
+  state.enforceHourLimits=true;
+  assert.equal(C.gradeHourLimits(state.school.grades[0]).common,0);
+  assert.equal(C.gradeHourLimits(state.school.grades[1]).common,14);
+  const backup=C.assertState(C.upgradeState(state));
+  assert.deepEqual(backup,state);
+  assert.deepEqual(C.assertState(assemble(S.globalPart(backup),[...S.parts(backup).values()])),state);
+  for(const fields of [
+    {weeklyHours:-1},{weeklyHours:61},{weeklyHours:'10'},{weeklyHours:1.5},
+    {blockHours:0},{blockHours:21},{blockHours:null},{blockHours:'3'},
+    {blockHoursByCode:[]},{blockHoursByCode:null},{blockHoursByCode:{C:3}},
+    {blockHoursByCode:{'2A':3}},{blockHoursByCode:{A:0}},{blockHoursByCode:{A:21}},
+    {blockHoursByCode:{A:'3'}},{weeklyHours:5,blockHours:3}
+  ]){
+    const invalid=C.clone(old);
+    Object.assign(invalid.school.grades[1],fields);
+    assert.throws(()=>C.validateSchool(invalid,invalid.school),/2학년/);
+    assert.throws(()=>C.assertState(invalid),/2학년/);
+  }
+  assert.throws(()=>C.assertState({...old,enforceHourLimits:'true'}),/체크 값/);
+});
+test('hour-limit warnings only block submission and confirmation when enforced',()=>{
+  const state=demoState();
+  state.school.grades[1].blockHours=2;
+  state.enforceHourLimits=false;
+  assert.equal(C.hourLimitIssues(state,'d1').length,1);
+  assert.deepEqual(C.validate(state,'d1'),[]);
+  C.changeStatus(state,'d1','submitted');
+  state.enforceHourLimits=true;
+  assert.deepEqual(C.validate(state,'d1').map(x=>x.type),['hour-limit-block']);
+  assert.throws(()=>C.changeStatus(state,'d1','locked'),/검증 항목/);
+  assert.equal(state.departments[0].status,'submitted');
+  C.changeStatus(state,'d1','draft');
+  assert.throws(()=>C.changeStatus(state,'d1','submitted'),/검증 항목/);
+  state.enforceHourLimits=false;
+  C.changeStatus(state,'d1','submitted');
+  C.changeStatus(state,'d1','locked');
+});
 test('course-hours JSON import validates student exclusion and preserves other department',()=>{
   const state=demoState(),raw=hoursFixture(),data=H.parse(raw),options=H.defaults(data,state);
   options.sheets[0].courses[0].deptName='가상국어';const result=H.plan(data,state,options);

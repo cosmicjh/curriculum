@@ -9,6 +9,11 @@ import {checkUi} from './ui-contract.mjs';
 import '../../../scripts/build.mjs';
 import {clickMenu} from '../../../tests/navigation-helper.mjs';
 
+if(process.argv.includes('--hour-limits')){
+  await import('./hour-limits-browser.mjs');
+  process.exit(0);
+}
+
 const artifactDirectory='test-results/allocation-workbook';
 const {XLSX}=runInNewContext(await readFile('assets/xlsx.full.min.js','utf8')+'\n;({XLSX})');
 await mkdir(artifactDirectory,{recursive:true});
@@ -574,3 +579,4 @@ try{
 await import('./focus-browser.mjs');
 await import('./fit-browser.mjs');
 await import('./rows-notice-browser.mjs');
+await import('./hour-limits-browser.mjs');

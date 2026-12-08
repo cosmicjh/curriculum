@@ -3,9 +3,16 @@ function same(a,b){
   let text;if(b&&typeof b==='object'){text=baselineTexts.get(b);if(text===undefined){text=JSON.stringify(b);baselineTexts.set(b,text);}}else text=JSON.stringify(b);
   return JSON.stringify(a)===text;
 }
+function sameSchoolLayout(a,b){
+  const withoutHourLimits=school=>({
+    ...school,
+    grades:school.grades.map(({weeklyHours,blockHours,blockHoursByCode,...grade})=>grade)
+  });
+  return same(withoutHourLimits(a),withoutHourLimits(b));
+}
 function globalPart(s){
-  const {requestsOpen,notice}=s;
-  return {schemaVersion:1,uiVersion:3,school:s.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};
+  const {requestsOpen,notice,enforceHourLimits}=s;
+  return {schemaVersion:1,uiVersion:3,school:s.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),...(enforceHourLimits===undefined?{}:{enforceHourLimits}),source:s.source??{},customCatalog:s.customCatalog??[],departmentIds:s.departments.map(d=>d.id)};
 }
 const indexedStates=new WeakMap();
 function parts(s){
@@ -27,4 +34,4 @@ function identityKey(part){return JSON.stringify([
   ...part.groups.map(x=>'group:'+x.id),...part.groups.flatMap(g=>g.slots.map(x=>'section:'+x.id)),
   ...part.unmapped.map(x=>'unmapped:'+x.id)
 ].sort());}
-export {same,globalPart,departmentPart,parts,rememberParts,invalidateParts,identityKey};
+export {same,sameSchoolLayout,globalPart,departmentPart,parts,rememberParts,invalidateParts,identityKey};

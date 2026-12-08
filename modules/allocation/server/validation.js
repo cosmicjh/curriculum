@@ -16,8 +16,8 @@ export function operationId(value) {
   return value;
 }
 export function assemble(global, parts, history=[]) {
-  const {requestsOpen,notice}=global;
-  return {schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),source:global.source??{},customCatalog:global.customCatalog??[],
+  const {requestsOpen,notice,enforceHourLimits}=global;
+  return {schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),...(enforceHourLimits===undefined?{}:{enforceHourLimits}),source:global.source??{},customCatalog:global.customCatalog??[],
     departments:parts.map(p=>p.department),teachers:parts.flatMap(p=>p.teachers),courses:parts.flatMap(p=>p.courses),
     groups:parts.flatMap(p=>p.groups),assignments:parts.flatMap(p=>p.assignments),unmapped:parts.flatMap(p=>p.unmapped),history};
 }

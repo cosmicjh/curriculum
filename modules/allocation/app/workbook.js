@@ -500,7 +500,15 @@ document.addEventListener('dragstart',event=>{if(event.target.closest?.('[data-r
 window.addEventListener('blur',()=>cancelRowOrder());
 window.addEventListener('resize',()=>{if(rowOrderGesture||rowOrderKeyboard)cancelRowOrder('순서 변경을 취소했습니다.');});
 
-function teacherRowsView(t,ti,gm,cols,admin,editable){
+function teacherSum(hours,violatesLimit){
+  return violatesLimit?`<strong>${hours} !<span class="row-order-sr"> 시수 제한 위반</span></strong>`:hours||'';
+}
+const teacherHourLimits=teacherId=>C.hourLimitIssues(state,dept().id,teacherId);
+function notifyHourLimits(previous,current){
+  const added=current.filter(next=>!previous.some(old=>old.teacherId===next.teacherId&&old.grade===next.grade&&old.code===next.code));
+  if(added.length)toast(added.map(issue=>`${issue.title} · ${issue.detail}`).join(' / '));
+}
+function teacherRowsView(t,ti,gm,cols,admin,editable,violatesLimit){
   const rows=gm.rows(t),unmapped=gm.unmapped(t.id),teacherLabel=C.teacherLabel(t,ti),label=e(teacherLabel);
   const canReorder=rows.length>=2;
   const addLabel=label+' 과목 추가';
@@ -540,7 +548,7 @@ function teacherRowsView(t,ti,gm,cols,admin,editable){
         ${ri===rows.length-1?btn('new-teacher-subject','+','','mini add-teacher-subject',`data-id="${t.id}" aria-label="${addLabel}" title="${addLabel}" ${disabled}`):''}
         ${c||rows.length>1?btn('remove-teacher-course','삭제','','course-delete',`data-teacher="${t.id}" data-row="${r.id}" aria-label="교사 ${ti+1} ${e(c?.name??'빈 과목 행')} 삭제" ${disabled}`):''}
       </div></td>
-      ${cells}${ri===0?`<td class="sum-cell teacher-sum" data-teacher-sum="${t.id}" rowspan="${rows.length}">${gm.hours(t.id)||''}</td>`:''}
+      ${cells}${ri===0?`<td class="sum-cell teacher-sum" data-teacher-sum="${t.id}" rowspan="${rows.length}">${teacherSum(gm.hours(t.id),violatesLimit)}</td>`:''}
     </tr>`;
   }).join('');
 }
@@ -550,7 +558,8 @@ function sheetView(){
   const planReady=admin&&draft()?'allocation-ready':'';
   const top=cs.map((c,ci)=>{const gs=gm.groups(c.id);return `<tr class="plan-row" data-course="${c.id}"><td class="sticky-teacher plan-grade"><div class="plan-grade-content"><span>${c.grade}학년</span>${admin?rowOrderHandle('course',c.id,`${c.grade}학년 ${c.name}`,editable&&cs.length>1):''}</div></td><td class="sticky-subject">${admin?`<select data-edit="course-name" data-id="${c.id}" aria-label="${c.grade}학년 ${e(c.name)} 개설 과목" ${editable?'':'disabled'}>${courseOptions(c)}</select><div class="course-cell-tools">${btn('configure-group','분반','','mini',`data-id="${c.id}" ${editable?'':'disabled'}`)}${btn('remove-course','삭제','','mini',`data-id="${c.id}" aria-label="${e(c.name)} 개설 취소" ${editable?'':'disabled'}`)}</div>`:`<span class="course-label" title="${e(c.name)}">${e(c.name)}</span>`}</td>${cols.map(col=>{if(col.grade!==c.grade)return '<td class="inactive-cell"></td>';const g=gs.find(g=>g.label===col.label);if(g&&C.isSplitGroup(g)){const p=C.groupPlan(g);return `<td class="plan-cell large-cell ${planReady}" data-plan-column="${col.label}"><button class="split-plan-button" data-action="edit-group" data-id="${g.id}" title="${p.label} · 총 ${p.total}시간" aria-label="${e(c.name)} ${g.label} ${p.label} 분반 설정" ${admin&&editable?'':'disabled'}><span>${p.total}</span><small>${g.slots.map(s=>s.label).join('·')}</small></button></td>`;}return `<td class="plan-cell ${planReady} ${g?.review?'review-cell':''}" data-plan-column="${col.label}"><input data-edit="planned" data-course="${c.id}" data-column="${col.label}" type="number" min="0" max="40" value="${g?.slots[0].hours??''}" aria-label="${e(c.name)} ${col.label} 분반당 시수" ${admin&&editable?'':'disabled'}>${admin?btn('configure-group','⋯','','cell-detail',`data-id="${c.id}" data-column="${col.label}" aria-label="${e(c.name)} ${col.label} 분반 설정" ${editable?'':'disabled'}`):''}</td>`;}).join('')}<td class="sum-cell">${C.sum(gs.flatMap(g=>g.slots.map(s=>s.hours)))}</td></tr>`;}).join('');
   const appendCourse=admin?`<tr class="new-course-row"><td class="sticky-teacher"><select data-control="new-grade" aria-label="새 과목 학년" ${editable?'':'disabled'}>${[1,2,3].map(g=>`<option value="${g}" ${g===ui.grade?'selected':''}>${g}학년</option>`).join('')}</select></td><td class="sticky-subject"><select data-control="new-course" aria-label="새 개설 과목" ${editable?'':'disabled'}>${courseOptions(null,ui.newCourse)}</select></td><td colspan="${cols.length+1}" class="new-course-actions">${btn('add-course','과목 개설','plus','small',editable?'':'disabled')}</td></tr>`:'';
-  const body=ts.map((t,ti)=>teacherRowsView(t,ti,gm,cols,admin,editable)).join('');
+  const flagged=new Set(C.hourLimitIssues(state,d.id).map(issue=>issue.teacherId));
+  const body=ts.map((t,ti)=>teacherRowsView(t,ti,gm,cols,admin,editable,flagged.has(t.id))).join('');
   const colgroup=`<colgroup><col class="teacher-width"><col class="subject-width">${cols.map(()=>'<col class="class-width">').join('')}<col class="total-width"></colgroup>`;
   const classHeaders=cols.map(col=>`<th scope="col" data-column="${col.label}" class="${col.kind==='moving'?'moving-head':''}">${col.caption}</th>`).join('');
   return `<div class="sheet-canvas" style="--class-count:${cols.length}">
@@ -571,9 +580,76 @@ ${e(d.request)}</textarea>
   </section>`;
 }
 
-function settingsView(){return `${heading('학교 설정','학급·이동 분반 수를 설정합니다. 교과군은 하단 시트에서 추가·전환합니다.')}<section class="panel"><div class="panel-head" style="flex-wrap:wrap"><h2>학교 설정</h2>${cloud.admin?`<div class="bottom-actions" style="margin-top:0;flex-wrap:wrap">${btn('performance','성능 측정','','small')}</div>`:''}</div><div class="panel-body">${courseTeacherAccessView()}<form id="school-form"><div class="form-grid"><label class="field">학교명<input name="name" value="${e(state.school.name)}" placeholder="학교명 입력" maxlength="80"></label><label class="field">학년도<input name="year" value="${state.school.year}" readonly></label><label class="field">학기<input name="semester" value="${state.school.semester}학기" readonly></label></div><div class="table-scroll spaced"><table class="grade-table"><thead><tr><th>학년</th><th>원반 수</th><th>이동수업 분반 수</th><th>이동수업 코드</th></tr></thead><tbody>${state.school.grades.map(g=>`<tr><td>${g.grade}학년</td><td><input name="class${g.grade}" aria-label="${g.grade}학년 원반 수" type="number" min="0" max="40" value="${g.classCount}" required></td><td><input name="moving${g.grade}" aria-label="${g.grade}학년 이동 분반 수" type="number" min="0" max="52" value="${g.movingCount}" required></td><td class="muted">${g.movingCount?`${g.grade}A부터 ${g.grade}${C.letter(g.movingCount)}까지`:'없음'}</td></tr>`).join('')}</tbody></table></div><label class="field spaced">공지사항(교사)<textarea id="entry-notice" name="notice" rows="4" maxlength="2000">
+function hourLimitPreview(grade,limits){
+  if(limits.common!==undefined)return `${limits.common}시간`;
+  return grade.weeklyHours===undefined?'—':'모든 코드의 블록 학점을 입력하세요.';
+}
+function hourLimitSettingsView(){
+  return `<section class="spaced" aria-labelledby="hour-limit-settings">
+    <h3 id="hour-limit-settings">시수 제한</h3>
+    <div class="table-scroll"><table class="grade-table hour-limit-table"><thead><tr>
+      <th scope="col">학년</th><th scope="col">주당 교과 시수(창체 제외)</th><th scope="col">기본 블록 학점</th>
+      <th scope="col">코드별 예외</th><th scope="col">공통과목 가능 시수</th>
+    </tr></thead><tbody>${state.school.grades.map(g=>{
+      const grade=g.grade,output=`common-hours-${grade}`;
+      const overrides=Object.entries(g.blockHoursByCode??{}).map(([code,hours])=>`${code}=${hours}`).join(', ');
+      return `<tr><th scope="row">${grade}학년</th>
+        <td><input name="weeklyHours${grade}" aria-label="${grade}학년 주당 교과 시수(창체 제외)" aria-describedby="${output}" type="number" min="0" max="60" value="${g.weeklyHours??''}"></td>
+        <td><input name="blockHours${grade}" aria-label="${grade}학년 기본 블록 학점" aria-describedby="${output}" type="number" min="1" max="20" value="${g.blockHours??''}"></td>
+        <td><input name="blockHoursByCode${grade}" aria-label="${grade}학년 코드별 예외" aria-describedby="${output}" placeholder="A=2, B=4" value="${e(overrides)}"></td>
+        <td><output id="${output}">${hourLimitPreview(g,C.gradeHourLimits(g))}</output></td></tr>`;
+    }).join('')}</tbody></table></div>
+    <label class="requests-open spaced"><input name="enforceHourLimits" type="checkbox" ${state.enforceHourLimits?'checked':''}>시수 제한 위반 시 제출·확정 막기</label>
+  </section>`;
+}
+function readSchoolGrade(form,grade){
+  const fields=form.elements;
+  const {weeklyHours,blockHours,blockHoursByCode,...value}=state.school.grades.find(row=>Number(row.grade)===grade);
+  const classCount=fields['class'+grade],movingCount=fields['moving'+grade];
+  if(schoolFieldEdited(classCount))value.classCount=Number(classCount.value);
+  if(schoolFieldEdited(movingCount))value.movingCount=C.integer(movingCount.value,0,52);
+  for(const name of ['weeklyHours','blockHours']){
+    const input=fields[name+grade];
+    if(input.value!=='')value[name]=Number(input.value);
+  }
+  const raw=fields['blockHoursByCode'+grade].value.trim().toUpperCase();
+  if(raw){
+    const overrides=new Map();
+    for(const entry of raw.split(',')){
+      const match=entry.trim().match(/^([A-Z]{1,2})\s*=\s*(\d+)$/);
+      if(!match||overrides.has(match[1]))throw new Error(`${grade}학년 코드별 예외를 A=2, B=4 형식으로 한 번씩 입력하세요.`);
+      overrides.set(match[1],Number(match[2]));
+    }
+    const exceptions=[...overrides].filter(([,hours])=>hours!==value.blockHours);
+    if(exceptions.length)value.blockHoursByCode=Object.fromEntries(exceptions);
+  }
+  return value;
+}
+function updateHourLimitPreview(form,grade){
+  const output=form.querySelector(`#common-hours-${grade}`);
+  let message,error=false;
+  try{
+    const value=readSchoolGrade(form,grade);
+    message=hourLimitPreview(value,C.gradeHourLimits(value));
+  }catch(err){message=err.message;error=true;}
+  if(output.textContent!==message)output.textContent=message;
+  output.toggleAttribute('data-error',error);
+}
+
+function settingsView(){return `${heading('학교 설정','학급·이동 분반 수를 설정합니다. 교과군은 하단 시트에서 추가·전환합니다.')}<section class="panel"><div class="panel-head" style="flex-wrap:wrap"><h2>학교 설정</h2>${cloud.admin?`<div class="bottom-actions" style="margin-top:0;flex-wrap:wrap">${btn('performance','성능 측정','','small')}</div>`:''}</div><div class="panel-body">${courseTeacherAccessView()}<form id="school-form"><div class="form-grid"><label class="field">학교명<input name="name" value="${e(state.school.name)}" placeholder="학교명 입력" maxlength="80"></label><label class="field">학년도<input name="year" value="${state.school.year}" readonly></label><label class="field">학기<input name="semester" value="${state.school.semester}학기" readonly></label></div><div class="table-scroll spaced"><table class="grade-table"><thead><tr><th>학년</th><th>원반 수</th><th>이동수업 분반 수</th><th>이동수업 코드</th></tr></thead><tbody>${state.school.grades.map(g=>`<tr><td>${g.grade}학년</td><td><input name="class${g.grade}" aria-label="${g.grade}학년 원반 수" type="number" min="0" max="40" value="${g.classCount}" required></td><td><input name="moving${g.grade}" aria-label="${g.grade}학년 이동 분반 수" type="number" min="0" max="52" value="${g.movingCount}" required></td><td class="muted">${g.movingCount?`${g.grade}A부터 ${g.grade}${C.letter(g.movingCount)}까지`:'없음'}</td></tr>`).join('')}</tbody></table></div>${hourLimitSettingsView()}<label class="field spaced">공지사항(교사)<textarea id="entry-notice" name="notice" rows="4" maxlength="2000">
 ${e(state.notice??'')}</textarea></label>${btn('preview-entry-notice','미리 보기','','small','aria-haspopup="dialog"')}<p class="setting-note spaced">대형 분반의 하위 분반은 과목별로 지정합니다. 3C1·3C2를 개설해도 학년 전체 이동수업 코드 수는 증가하지 않습니다.</p><div class="bottom-actions"><button type="submit" class="primary">학교 설정 저장</button></div></form></div></section>`;}
-function validationView(){const issues=C.validate(state,dept().id),labels={teacher:'이름 입력',pool:'배정 나누기',alias:'과목 연결',structure:'분반 설정',missing:'시수 배분',over:'배정 확인',empty:'분반 추가'};return `${heading(`${e(dept().name)} 배당 검증`,'미입력 항목과 분반별 시수 합계를 확인합니다.','')}<section class="panel"><div class="panel-head"><h2>확인 항목</h2>${badge(`${issues.length}개`,issues.length?'amber':'teal')}</div><div class="issue-list">${issues.map((x,i)=>`<div class="issue-row"><div class="issue-icon">${icon('alert')}</div><div class="issue-content"><strong>${e(x.title)}</strong><p>${e(x.detail)}</p></div>${btn('fix-issue',labels[x.type]??'확인','','small',`data-index="${i}"`)}</div>`).join('')||'<div class="empty">모든 확인 항목이 해결되었습니다.</div>'}</div></section><section class="panel"><div class="panel-body actions">${draft()?btn('submit','검증 후 제출','check','primary'):''}${ui.mode==='admin'&&dept().status==='submitted'?btn('approve','관리자 확정','check','primary'):''}${ui.mode==='admin'&&!draft()?btn('reopen','입력 다시 열기'):''}<span class="muted tiny">제출 후에는 입력을 다시 열기 전까지 수정을 잠급니다.</span></div></section>`;}
+function validationView(){
+  const id=dept().id,issues=C.validate(state,id),isHourLimit=x=>x.type.startsWith('hour-limit-');
+  const checks=issues.filter(x=>!isHourLimit(x));
+  const limits=state.enforceHourLimits?issues.filter(isHourLimit):C.hourLimitIssues(state,id);
+  const labels={teacher:'이름 입력',pool:'배정 나누기',alias:'과목 연결',structure:'분반 설정',missing:'시수 배분',over:'배정 확인',empty:'분반 추가'};
+  return `${heading(`${e(dept().name)} 배당 검증`,'미입력 항목과 분반별 시수 합계를 확인합니다.','')}
+    <section class="panel"><div class="panel-head"><h2>확인 항목</h2>${badge(`${checks.length}개`,checks.length?'amber':'teal')}</div>
+      <div class="issue-list">${checks.map((x,i)=>`<div class="issue-row"><div class="issue-icon">${icon('alert')}</div><div class="issue-content"><strong>${e(x.title)}</strong><p>${e(x.detail)}</p></div>${btn('fix-issue',labels[x.type]??'확인','','small',`data-index="${i}"`)}</div>`).join('')||'<div class="empty">모든 확인 항목이 해결되었습니다.</div>'}</div>
+    </section><section class="panel" aria-labelledby="hour-limit-validation"><div class="panel-head"><h2 id="hour-limit-validation">시수 제한</h2>${badge(state.enforceHourLimits?'제출·확정 차단':'경고만')}</div>
+      <div class="issue-list">${limits.map(x=>`<div class="issue-row"><div class="issue-content"><strong>${e(x.title)}</strong><p>${e(x.detail)}</p></div></div>`).join('')||'<div class="empty">시수 제한 위반이 없습니다.</div>'}</div>
+    </section><section class="panel"><div class="panel-body actions">${draft()?btn('submit','검증 후 제출','check','primary'):''}${ui.mode==='admin'&&dept().status==='submitted'?btn('approve','관리자 확정','check','primary'):''}${ui.mode==='admin'&&!draft()?btn('reopen','입력 다시 열기'):''}<span class="muted tiny">제출 후에는 입력을 다시 열기 전까지 수정을 잠급니다.</span></div></section>`;
+}
 
 let savingTeacherAccess=false,teacherAccessRefreshRequired=false;
 const teacherAccess=()=>window.parent.getCourseTeacherAccess?.(window);
@@ -654,7 +730,8 @@ async function showCourseEntryNotice(restoredNotice){
 }
 window.showCourseEntryNotice=showCourseEntryNotice;
 function confirmDialog(title,body,fn,save='확인'){showDialog(title,`<p>${body}</p>`,()=>{if(fn()!==false)dialog.close();},save);}
-function schoolFormEdited(){return [...app.querySelectorAll('#school-form :is(input:not([readonly]),textarea)')].some(input=>input.value!==input.defaultValue);}
+const schoolFieldEdited=input=>input.type==='checkbox'?input.checked!==input.defaultChecked:input.value!==input.defaultValue;
+function schoolFormEdited(){return [...app.querySelectorAll('#school-form :is(input:not([readonly]),textarea)')].some(schoolFieldEdited);}
 function canLeaveSchoolSettings(){
   if(!schoolFormEdited())return true;
   toast('학교 설정을 먼저 저장하세요.',true);
@@ -804,11 +881,26 @@ function chooseGroupParent(courseId,label){
 function poolDialog(id){const g=state.groups.find(g=>g.id===id),c=state.courses.find(c=>c.id===g.courseId),ids=[...new Set(g.legacy.map(a=>a.teacherId))];showDialog(`${e(c.name)} ${g.label} · 원본 배정 나누기`,`<p>원본에는 하위 분반 구분이 없습니다. 교사별 원본 합계를 유지하여 나누어 주세요.</p><div class="table-scroll"><table class="pool-table"><thead><tr><th>교사</th><th>원본 합계</th>${g.slots.map(s=>`<th>${s.label} (${s.hours}h)</th>`).join('')}</tr></thead><tbody>${ids.map((tid,i)=>`<tr><td>${e(state.teachers.find(t=>t.id===tid).name)||`미입력 교사 행 ${C.teachersOf(state,dept().id).findIndex(t=>t.id===tid)+1}`}</td><td>${C.sum(g.legacy.filter(a=>a.teacherId===tid).map(a=>a.hours))}시간</td>${g.slots.map(s=>`<td><input name="${tid}:${s.id}" data-pool-teacher="${tid}" data-pool-section="${s.id}" type="number" min="0" max="${s.hours}" value="0" aria-label="교사 행 ${i+1} ${s.label} 시수"></td>`).join('')}</tr>`).join('')}</tbody></table></div>`,(_,form)=>{const proposed=[...form.querySelectorAll('[data-pool-teacher]')].map(x=>({teacherId:x.dataset.poolTeacher,sectionId:x.dataset.poolSection,hours:x.value}));C.resolvePool(C.clone(state),id,proposed);if(mutate(`${c.name} ${g.label} 합산 배정 분리`,s=>C.resolvePool(s,id,proposed))){dialog.close();toast('하위 분반 배정을 적용했습니다.');}},'합계 확인 후 적용',true);}
 function teacherSplitDialog(id,tid){
   const g=state.groups.find(g=>g.id===id),c=state.courses.find(c=>c.id===g.courseId),p=C.groupPlan(g),t=state.teachers.find(t=>t.id===tid);
-  showDialog(`${e(c.name)} · ${g.label} 실제 분반`,`<p class="allocation-summary">${e(C.teacherLabel(t))} · ${p.label} · 전체 배정 ${C.sum(g.slots.map(s=>C.allocated(state,s.id)))} / ${p.total}시간</p><div class="split-allocation-list">${g.slots.map(s=>{const own=state.assignments.find(a=>a.sectionId===s.id&&a.teacherId===tid)?.hours??0,others=state.assignments.filter(a=>a.sectionId===s.id&&a.teacherId!==tid),capacity=s.hours-C.sum(others.map(a=>a.hours));return `<div class="split-allocation-row"><div><strong>${s.label}</strong><small>필요 ${s.hours}시간${others.length?' · '+others.map(a=>e(C.teacherLabel(state.teachers.find(t=>t.id===a.teacherId)))+' '+a.hours+'시간').join(', '):''}</small></div><label class="split-hours-label">담당 시수<input id="split-${s.id}" name="${s.id}" type="number" min="0" max="${capacity}" value="${own}" aria-label="${s.label} 담당 시수" required></label>${btn('fill-section','담당','','small',`data-id="${s.id}" data-value="${capacity}" ${capacity?'':'disabled'}`)}</div>`;}).join('')}</div>`,f=>{const values=g.slots.map(s=>({sectionId:s.id,hours:f.get(s.id)}));C.updateTeacherGroup(C.clone(state),id,tid,values);if(mutate(`${g.label} 실제 분반 담당 시수 변경`,s=>C.updateTeacherGroup(s,id,tid,values)))dialog.close();},'적용');
+  showDialog(`${e(c.name)} · ${g.label} 실제 분반`,`<p class="allocation-summary">${e(C.teacherLabel(t))} · ${p.label} · 전체 배정 ${C.sum(g.slots.map(s=>C.allocated(state,s.id)))} / ${p.total}시간</p><div class="split-allocation-list">${g.slots.map(s=>{const own=state.assignments.find(a=>a.sectionId===s.id&&a.teacherId===tid)?.hours??0,others=state.assignments.filter(a=>a.sectionId===s.id&&a.teacherId!==tid),capacity=s.hours-C.sum(others.map(a=>a.hours));return `<div class="split-allocation-row"><div><strong>${s.label}</strong><small>필요 ${s.hours}시간${others.length?' · '+others.map(a=>e(C.teacherLabel(state.teachers.find(t=>t.id===a.teacherId)))+' '+a.hours+'시간').join(', '):''}</small></div><label class="split-hours-label">담당 시수<input id="split-${s.id}" name="${s.id}" type="number" min="0" max="${capacity}" value="${own}" aria-label="${s.label} 담당 시수" required></label>${btn('fill-section','담당','','small',`data-id="${s.id}" data-value="${capacity}" ${capacity?'':'disabled'}`)}</div>`;}).join('')}</div>`,f=>{const values=g.slots.map(s=>({sectionId:s.id,hours:f.get(s.id)}));C.updateTeacherGroup(C.clone(state),id,tid,values);const previous=teacherHourLimits(tid);if(mutate(`${g.label} 실제 분반 담당 시수 변경`,s=>C.updateTeacherGroup(s,id,tid,values))){dialog.close();notifyHourLimits(previous,teacherHourLimits(tid));}},'적용');
 }
 function removeTeacherCourse(teacherId,rowId){const t=state.teachers.find(t=>t.id===teacherId),row=C.teacherRows(state,teacherId).find(r=>r.id===rowId),c=state.courses.find(c=>c.id===row?.courseId),hours=row?.courseId?C.teacherCourseHours(state,teacherId,row.courseId):0,apply=()=>mutate('교사 담당 과목 삭제',s=>C.removeTeacherRow(s,teacherId,rowId));if(hours)confirmDialog('담당 과목 삭제',`${e(C.teacherLabel(t))}의 ${e(c.name)} 담당 과목과 배정 ${hours}시간을 삭제합니다.`,apply,'삭제');else apply();}
 
-function aliasDialog(tid){const records=state.unmapped.filter(a=>a.deptId===dept().id&&(!tid||a.teacherId===tid)),name=records[0]?.sourceName;if(!name)return;const all=state.unmapped.filter(a=>a.deptId===dept().id&&a.sourceName===name),cs=C.coursesOf(state,dept().id).filter(c=>c.grade===all[0].grade);showDialog('원본 과목명 연결',`<p>원본의 ‘${e(name)}’ 배정 ${C.sum(all.map(a=>a.hours))}시간을 연결합니다. 같은 과목인지 확인하세요.</p><label class="field">연결할 과목<select name="target" required><option value="">과목 선택</option>${cs.map(c=>`<option value="${c.id}">${e(c.name)} (${c.grade}학년)</option>`).join('')}</select></label>`,f=>{C.mapSourceName(C.clone(state),dept().id,name,f.get('target'));if(mutate(`${name} 과목명 연결`,s=>C.mapSourceName(s,dept().id,name,f.get('target'))))dialog.close();},'확인 후 연결');}
+function aliasDialog(tid){
+  const id=dept().id,name=state.unmapped.find(a=>a.deptId===id&&(!tid||a.teacherId===tid))?.sourceName;
+  if(!name)return;
+  const all=state.unmapped.filter(a=>a.deptId===id&&a.sourceName===name),cs=C.coursesOf(state,id).filter(c=>c.grade===all[0].grade);
+  const teacherIds=new Set(all.map(a=>a.teacherId));
+  const affectedLimits=()=>C.hourLimitIssues(state,id).filter(issue=>teacherIds.has(issue.teacherId));
+  showDialog('원본 과목명 연결',`<p>원본의 ‘${e(name)}’ 배정 ${C.sum(all.map(a=>a.hours))}시간을 연결합니다. 같은 과목인지 확인하세요.</p><label class="field">연결할 과목<select name="target" required><option value="">과목 선택</option>${cs.map(c=>`<option value="${c.id}">${e(c.name)} (${c.grade}학년)</option>`).join('')}</select></label>`,f=>{
+    const target=f.get('target');
+    C.mapSourceName(C.clone(state),id,name,target);
+    const previous=affectedLimits();
+    if(mutate(`${name} 과목명 연결`,s=>C.mapSourceName(s,id,name,target))){
+      dialog.close();
+      notifyHourLimits(previous,affectedLimits());
+    }
+  },'확인 후 연결');
+}
 function download(name,content,type){const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function focusCell(selector,{select=true,scroll=false}={}){
   const x=document.querySelector(selector);if(!x)return;
@@ -911,6 +1003,10 @@ function saveInput(input){const type=input.dataset.edit,id=input.dataset.id,v=in
 document.addEventListener('change',event=>{const x=event.target,c=x.dataset.control;if(c==='new-course'){ui.newCourse=x.value;return;}if(c==='new-grade'){ui.grade=Number(x.value);return;}if(c==='group-parent'){chooseGroupParent(x.dataset.course,x.value);return;}if(c==='group-preview'){updateGroupPreview();return;}if(x.dataset.edit){const committed=committedFields.get(x);committedFields.delete(x);if(committed&&committed.value===x.value&&committed.checked===x.checked)return;const focused=document.activeElement===x,selector=controlSelector(x);if(!saveInput(x))repaintSheetPanel();if(focused&&selector)focusCell(selector,{select:false});}});
 document.addEventListener('input',event=>{
   const input=event.target;
+  if(input.form?.id==='school-form'){
+    const match=input.name.match(/^(?:moving|weeklyHours|blockHours|blockHoursByCode)([1-3])$/);
+    if(match)updateHourLimitPreview(input.form,Number(match[1]));
+  }
   if(input.dataset.control==='group-preview')updateGroupPreview();
   if(input.id==='department-request'&&!input.readOnly&&!cloud.saving&&!cloud.loading&&input.value.length<=input.maxLength){
     const d=dept();
@@ -929,10 +1025,13 @@ function mutateCell(label,fn,change){
   if(!cloud.ready||cloud.saving||cloud.loading){toast('연결 또는 저장을 확인하세요.',true);return false;}
   try{
     const id=dept().id,p=C.clone(S.departmentPart(state,id)),local=stateFromParts(S.globalPart(state),[p.department],[p]);
+    const previous=change.edit==='allocation'?teacherHourLimits(change.teacher):null;
     fn(local);S.invalidateParts(local);C.assertState(local);
     const parts=new Map(S.parts(state));parts.set(id,S.departmentPart(local,id));
     state=stateFromParts(S.globalPart(state),state.departments,[...parts.values()],[{at:new Date().toISOString(),action:label},...state.history].slice(0,200));
-    markDirty([id],false);queueCellPaint(change);return true;
+    markDirty([id],false);queueCellPaint(change);
+    if(previous)notifyHourLimits(previous,teacherHourLimits(change.teacher));
+    return true;
   }catch(err){toast(err.message,true);return false;}
 }
 let pendingCellPaint=[],panelPaintPending=false;
@@ -967,6 +1066,7 @@ function repaintSheetPanel(){
 function paintCellChanges(changes){
   if(ui.view!=='sheet'){render();return;}
   const model=gridModel();
+  const flagged=new Set(C.hourLimitIssues(state,dept().id).map(issue=>issue.teacherId));
   const changedTeachers=new Set(changes.filter(change=>change.edit==='teacher-course').map(change=>change.teacher));
   if(changedTeachers.size){
     const cols=columns(),admin=ui.mode==='admin',editable=draft()&&!cloud.saving&&!cloud.loading,scroll=sheetScroll();
@@ -974,7 +1074,7 @@ function paintCellChanges(changes){
       const index=model.teachers.findIndex(t=>t.id===id);
       const rows=app.querySelectorAll(`.teacher-table tr[data-teacher="${CSS.escape(id)}"]`);
       if(index<0||!rows.length){repaintSheetPanel();return;}
-      rows[0].insertAdjacentHTML('beforebegin',teacherRowsView(model.teachers[index],index,model,cols,admin,editable));
+      rows[0].insertAdjacentHTML('beforebegin',teacherRowsView(model.teachers[index],index,model,cols,admin,editable,flagged.has(id)));
       rows.forEach(row=>row.remove());
     }
     restoreSheetScroll(scroll);
@@ -987,7 +1087,8 @@ function paintCellChanges(changes){
         const cell=input.closest('td'),ready=assignmentReady(model,input.dataset.teacher,g);
         cell?.classList.toggle('allocation-ready',ready);
       }
-      const total=document.querySelector(`[data-teacher-sum="${x.teacher}"]`);if(total)total.textContent=model.hours(x.teacher)||'';
+      const total=document.querySelector(`[data-teacher-sum="${x.teacher}"]`);
+      if(total)total.innerHTML=teacherSum(model.hours(x.teacher),flagged.has(x.teacher));
     }else if(x.edit!=='teacher-course'){
       const t=state.teachers.find(t=>t.id===x.id);if(!t)continue;
       const name=document.querySelector(`[data-edit="teacher-name"][data-id="${t.id}"]`),lead=document.querySelector(`[data-edit="teacher-lead"][data-id="${t.id}"]`);
@@ -1123,18 +1224,26 @@ document.addEventListener('click',flushInputPaint);
 document.addEventListener('pointercancel',flushInputPaint);
 
 window.addEventListener('blur',()=>{const active=document.activeElement;if(active?.closest?.('.allocation-table')&&active.dataset.edit){commitField(active);active.blur();}if(paintPending)flushInputPaint();clearHighlight();});
-document.addEventListener('submit',async event=>{if(event.target.id!=='school-form')return;event.preventDefault();const f=new FormData(event.target),value={name:String(f.get('name')).trim(),year:state.school.year,semester:state.school.semester,grades:[1,2,3].map(grade=>({grade,classCount:Number(f.get('class'+grade)),movingCount:Number(f.get('moving'+grade))}))};
+document.addEventListener('submit',async event=>{if(event.target.id!=='school-form')return;event.preventDefault();
   if(!cloud.admin)return;
- const notice=String(f.get('notice'));
  try{
+   const form=event.target,f=new FormData(form),notice=String(f.get('notice')),enforceHourLimits=f.has('enforceHourLimits');
+   const schoolEdited=[...form.querySelectorAll('input:not([readonly],[type=checkbox])')].some(schoolFieldEdited);
+   const value=schoolEdited?{
+     ...state.school,
+     name:schoolFieldEdited(form.elements.name)?String(f.get('name')).trim():state.school.name,
+     grades:state.school.grades.map(({grade})=>readSchoolGrade(form,Number(grade)))
+   }:state.school;
+   if(schoolEdited)for(const grade of value.grades)C.gradeHourLimits(grade);
    const schoolChanged=!S.same(state.school,value);
    if(schoolChanged)await ensureAllDepartments({stableGlobal:true});
    if(mutate('학교 설정 변경',s=>{
      if(schoolChanged){
-       if(s.departments.some(d=>d.status!=='draft'))throw new Error('제출·확정된 시트의 입력을 다시 연 후 수정하세요.');
+       if(!S.sameSchoolLayout(s.school,value)&&s.departments.some(d=>d.status!=='draft'))throw new Error('제출·확정된 시트의 입력을 다시 연 후 수정하세요.');
        C.validateSchool(s,value);s.school=value;
      }
      if(notice||s.notice!==undefined)s.notice=notice;
+     if(enforceHourLimits||s.enforceHourLimits!==undefined)s.enforceHourLimits=enforceHourLimits;
    }))await saveGlobalOnly();
  }catch(err){toast(err.message,true);}});
 document.querySelector('#backup-file').addEventListener('change',async event=>{if(!cloud.admin){toast('관리자 모드에서 실행하세요.',true);return;}const file=event.target.files[0];if(!file)return;try{if(file.size>5000000)throw new Error('파일이 너무 큽니다.');const next=C.assertState(C.upgradeState(JSON.parse(await file.text()),defaultNameHashes));await ensureAllDepartments();confirmDialog('백업 복원','현재 작업본을 교체합니다. 교과군별 저장 버튼으로 반영합니다.',()=>{if(cloud.saving||cloud.loading)throw new Error('자료 조회 또는 저장이 끝난 뒤 다시 실행하세요.');state=next;cloud.loaded=new Set(next.departments.map(d=>d.id));markDirty();render();});}catch(err){toast(err.message,true);}});
@@ -1203,8 +1312,8 @@ function emptyPart(department){return {department:{...department,sourceTotal:nul
 function stateFromParts(global,departments,parts,history=[]){
   const byId=new Map(parts.map(p=>[p.department.id,p]));
   const ordered=departments.map(d=>byId.get(d.id)||emptyPart(d));
-  const {requestsOpen,notice}=global;
-  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
+  const {requestsOpen,notice,enforceHourLimits}=global;
+  return S.rememberParts({schemaVersion:1,uiVersion:3,school:global.school,...(requestsOpen===undefined?{}:{requestsOpen}),...(notice===undefined?{}:{notice}),...(enforceHourLimits===undefined?{}:{enforceHourLimits}),source:global.source??{},customCatalog:global.customCatalog??[],departments:ordered.map(p=>p.department),teachers:ordered.flatMap(p=>p.teachers),courses:ordered.flatMap(p=>p.courses),groups:ordered.flatMap(p=>p.groups),assignments:ordered.flatMap(p=>p.assignments),unmapped:ordered.flatMap(p=>p.unmapped),history},ordered);
 }
 function adopt(result){
   cloud.admin=result.admin===true;ui.mode=cloud.admin?'admin':'input';
