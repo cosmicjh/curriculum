@@ -134,7 +134,7 @@ try{
   assert.equal(await openNotice(adminFrame).locator('strong').count(),0);
   await openNotice(adminFrame).getByRole('button',{name:'닫기',exact:true}).press('Escape');
   await openNotice(adminFrame).waitFor({state:'hidden'});
-  assert(await preview.evaluate(button=>button===document.activeElement));
+  await preview.and(adminFrame.locator(':focus')).waitFor({timeout:3000});
   assert.equal((await settings()).notice,undefined);
   await adminFrame.getByRole('button',{name:'자료',exact:true}).click();
   const draftDownload=admin.waitForEvent('download');
@@ -164,7 +164,7 @@ try{
   const close=popup.getByRole('button',{name:'닫기',exact:true});
   await close.press('Escape');
   await popup.waitFor({state:'hidden'});
-  assert(await teacherFrame.locator('[data-view=sheet]').evaluate(button=>button===document.activeElement));
+  await teacherFrame.locator('[data-view=sheet]').and(teacherFrame.locator(':focus')).waitFor({timeout:3000});
   await assertWindowed(teacher);
   await menu(teacher,'timetable');
   await openWorkbook(teacher);

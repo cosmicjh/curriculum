@@ -203,7 +203,10 @@ try{
   });
   await step('교사 제출·관리자 확정·입력 재개',async()=>{
     await frame.locator('[data-view=validation]').click();await checkUi(page,'validation',artifactDirectory,frame);
-    await button('submit').click();await checkUi(page,'dialog',artifactDirectory,frame);await submit('제출');await save();
+    await button('submit').click();
+    await frame.getByRole('dialog',{name:'배당표 제출',exact:true}).waitFor();
+    await checkUi(page,'dialog',artifactDirectory,frame);
+    await submit('제출');await save();
     await frame.locator('[data-view=sheet]').click();
     assert.equal(await background(planCell()),readOnly);
     assert.equal(await background(assignmentCells().first()),readOnly);
@@ -387,7 +390,7 @@ try{
     await drag('d1','d2');assert.deepEqual(await order(),['d2','d1',third]);assert.equal(await selected(),'d1');
     await tab(third).press('Alt+ArrowLeft');assert.deepEqual(await order(),['d2',third,'d1']);
     await tab(third).press('Alt+ArrowRight');assert.deepEqual(await order(),['d2','d1',third]);
-    assert(await tab(third).evaluate(el=>el===document.activeElement));await pending();
+    await tab(third).and(frame.locator(':focus')).waitFor({timeout:3000});await pending();
     const response=page.waitForResponse(r=>writeFor('/global',r));await button('save-sheet').click();
     assert.equal((await response).status(),200);await saved();
     await dataAction('refresh');await saved();assert.deepEqual(await order(),['d2','d1',third]);
@@ -410,7 +413,8 @@ try{
     await tab('d2').dblclick();await name.waitFor();await name.fill('가상취소명');
     assert(await frame.evaluate(()=>window.hasUnsavedCourseChanges()));await name.press('Escape');
     assert.equal(await frame.evaluate(()=>window.hasUnsavedCourseChanges()),false);
-    assert.equal(await tab('d2').innerText(),'가상수학');assert(await tab('d2').evaluate(el=>el===document.activeElement));
+    assert.equal(await tab('d2').innerText(),'가상수학');
+    await tab('d2').and(frame.locator(':focus')).waitFor({timeout:3000});
     await tab('d2').dblclick();await name.fill('가상인라인수학');await name.press('Enter');
     assert.equal(await title.innerText(),'가상인라인수학');
     await tab('d2').press('F2');await name.fill('가상국어');await name.press('Enter');

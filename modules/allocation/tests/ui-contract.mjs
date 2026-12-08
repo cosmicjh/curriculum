@@ -34,4 +34,11 @@ export async function checkUi(page,name,directory,frame=page){
     await page.screenshot({path:`${directory}/ui-${name}-${viewport.width}.png`,fullPage:true,animations:'disabled'});
   }
   await resizeViewport(page,original);
+  if(frame!==page){
+    // Restoring the desktop sidebar can move the iframe after the viewport resizes.
+    await page.waitForFunction(()=>{
+      const workspace=getComputedStyle(document.querySelector('#workspace'));
+      return workspace.marginInlineStart===workspace.getPropertyValue('--sidebar-width').trim();
+    });
+  }
 }
