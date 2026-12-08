@@ -10,10 +10,11 @@ import {currentFormModel} from '../shared/print.js';
 import {allocationExcel} from '../shared/excel.js';
 import '../../../scripts/build.mjs';
 
-const dir='test-results/allocation-rows-notice',viewport={width:1920,height:1080};
+const dir='test-results/allocation-rows-notice',gapDir='test-results/teacher-gap',viewport={width:1920,height:1080};
 const h=await createHarness(fitState());
 let browser;
 await mkdir(dir,{recursive:true});
+await mkdir(gapDir,{recursive:true});
 
 function geometry(){
   const tables=[...document.querySelectorAll('.allocation-table')];
@@ -25,7 +26,8 @@ function geometry(){
   const rows=[...document.querySelectorAll('.teacher-row')].map(row=>{
     const cells=[...row.cells].map(cell=>{
       const style=getComputedStyle(cell),gap=getComputedStyle(cell,'::before');
-      return {line:style.borderTopWidth,color:style.borderTopColor,gap:gap.height,gapColor:gap.backgroundColor};
+      return {line:style.borderTopWidth,color:style.borderTopColor,gap:gap.height,gapColor:gap.backgroundColor,
+        edge:gap.borderBottomWidth,edgeColor:gap.borderBottomColor};
     });
     return {teacher:row.dataset.teacher,height:row.getBoundingClientRect().height,cells};
   });
@@ -60,6 +62,8 @@ function assertRows(layout,controls,contentHeight){
         assert.equal(cell.color,'rgb(255, 255, 255)');
         assert.equal(cell.gap,'6px');
         assert.equal(cell.gapColor,'rgb(255, 255, 255)');
+        assert.equal(cell.edge,'1px');
+        assert.equal(cell.edgeColor,'rgb(232, 232, 232)');
       }
     }
     assert.equal(row.height-(boundary?7:0),contentHeight,JSON.stringify(row));
@@ -72,6 +76,61 @@ function assertRows(layout,controls,contentHeight){
   for(const line of layout.identities){
     assert.equal(line.length,controls);
     assert(line.every((control,index)=>Math.abs(control.center-line[0].center)<1&&(!index||control.left>=line[index-1].right)));
+  }
+}
+
+async function verifyTeacherGap(page,frame,role,png){
+  const geometry=await frame.locator('.teacher-start[data-teacher=d1-t1]').evaluate(row=>{
+    const cells=[...row.cells];
+    const {left,top,right}=row.getBoundingClientRect();
+    return {
+      left:Math.ceil(left),right:Math.floor(right),top:Math.round(top),
+      join:Math.round(row.nextElementSibling.getBoundingClientRect().top),
+      cropRight:Math.floor(cells[17].getBoundingClientRect().right),
+      columns:cells.map(cell=>{
+        const {left,width}=cell.getBoundingClientRect();
+        return {x:Math.floor(left+width/2),spansJoin:cell.rowSpan>1,kind:cell.className};
+      })
+    };
+  });
+  const {left,right,top,join,cropRight,columns}=geometry;
+  await page.screenshot({path:gapDir+'/'+(chromiumChannel??'chromium')+'-'+role+'.png',animations:'disabled',
+    clip:{x:left,y:top-34,width:cropRight-left,height:join-top+68}});
+  const {gapInk,brokenEdge,samples}=await frame.evaluate(async ({base64,left,right,top,join,columns})=>{
+    const png=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+    const image=await createImageBitmap(new Blob([png],{type:'image/png'}));
+    const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');
+    ctx.drawImage(image,0,0);
+    const pixel=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3);
+    const gapInk=ctx.getImageData(left,top,right-left,6).data.findIndex((value,index)=>index%4!==3&&value!==255);
+    const brokenEdge=ctx.getImageData(left,top+6,right-left,1).data.findIndex((value,index)=>index%4!==3&&value!==232);
+    const samples=columns.map(({x})=>({
+      boundary:Array.from({length:8},(_,index)=>pixel(x,top-1+index)),
+      content:pixel(x,top+7),
+      join:[pixel(x,join-2),pixel(x,join-1),pixel(x,join)]
+    }));
+    return {gapInk,brokenEdge,samples};
+  },{base64:png.toString('base64'),left,right,top,join,columns});
+  const line=[232,232,232],white=[255,255,255],gray=[214,214,214];
+  assert.equal(columns.length,51);
+  assert.equal(gapInk,-1,'No vertical grid lines through the six white pixels');
+  assert.equal(brokenEdge,-1,'The light gray edge runs across the full table');
+  const expected=[line,...Array(6).fill(white),line];
+  for(const [index,{boundary,content,join:[above,edge,below]}] of samples.entries()){
+    const {kind,spansJoin}=columns[index],label=`${role} column ${index+1} (${kind})`;
+    assert.deepEqual(boundary,expected,label);
+    if(spansJoin)assert.deepEqual([above,edge,below],Array(3).fill(content),label);
+    else{
+      assert.deepEqual(edge,line,label);
+      assert.deepEqual(above,content,label);
+      assert.notDeepEqual(below,line,label);
+    }
+  }
+  for(const [kind,color] of [['assignment-cell allocation-ready',white],['inactive-cell',gray]]){
+    const index=columns.findIndex(column=>column.kind===kind);
+    assert(index>=0,`${role} missing ${kind}`);
+    assert.deepEqual(samples[index].content,color,`${role} ${kind}`);
+    if(kind==='inactive-cell')assert.deepEqual(samples[index].join,[gray,line,gray],`${role} adjacent gray cells`);
   }
 }
 
@@ -90,9 +149,9 @@ async function verifyBoundarySelection(frame,role){
     ctx.drawImage(image,0,0);
     const pixel=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3);
     const x=Math.floor(image.width/2),y=Math.floor(image.height/2);
-    return [pixel(x,3),pixel(x,8),pixel(x,image.height-3),pixel(1,y),pixel(image.width-3,y)];
+    return [...Array.from({length:7},(_,y)=>pixel(x,y)),pixel(x,8),pixel(x,image.height-3),pixel(1,y),pixel(image.width-3,y)];
   },png.toString('base64'));
-  assert.deepEqual(pixels,[[255,255,255],...Array.from({length:4},()=>[89,89,89])]);
+  assert.deepEqual(pixels,[...Array(6).fill([255,255,255]),[232,232,232],...Array(4).fill([89,89,89])]);
   const select=row.locator('[data-edit=teacher-course]');
   await select.focus();
   const focus=await select.evaluate(node=>{
@@ -239,7 +298,8 @@ try{
       assert(layout.minButtonHeight>=32);
       assertRows(layout,admin?4:2,34);
       await frame.evaluate(()=>document.fonts.ready);
-      await page.screenshot({path:dir+'/'+role+'-1920x1080.png',animations:'disabled'});
+      const png=await page.screenshot({path:dir+'/'+role+'-1920x1080.png',animations:'disabled'});
+      await verifyTeacherGap(page,frame,role,png);
       await verifyBoundarySelection(frame,role);
       await verifySubjectOrder(page,frame);
 
