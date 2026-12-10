@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ko">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>브라우저 시간표 계산</title><link rel="stylesheet" href="assets/ui.css"><link rel="stylesheet" href="assets/font.css"><link rel="stylesheet" href="assets/style.css"><link rel="stylesheet" href="solver/style.css"><script src="config.js"></script><script src="assets/transport.js"></script><script src="assets/assets.js"></script><script type="module" src="solver/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>브라우저 시간표 계산</title><link rel="stylesheet" href="assets/ui.css"><link rel="stylesheet" href="assets/font.css"><link rel="stylesheet" href="assets/style.css"><link rel="stylesheet" href="solver/style.css"><link rel="stylesheet" href="solver/settings.css"><script src="config.js"></script><script src="assets/transport.js"></script><script src="assets/assets.js"></script><script type="module" src="solver/app.js"></script></head>
 <body>
 <header class="topbar"><a class="brand" href="admin.html">교육과정 편성·운영 지원 도구</a><button id="logout" hidden>로그아웃</button></header>
 <main class="solver-shell">
@@ -16,33 +16,28 @@
 <form id="form">
 <section class="step-panel" aria-labelledby="settings-title">
   <h2 id="settings-title"><span class="step-number">2</span>설정</h2>
-  <fieldset><legend>부장</legend><p class="hint">금요일 1교시 반수업에서 제외합니다. 진로 과목은 예외입니다.</p>
-    <label class="search-field">교사 이름 검색<input id="buja-search" type="search" placeholder="이름 검색" autocomplete="off"></label>
-    <div id="buja" class="teacher-grid" aria-label="부장 지정"></div><p id="buja-empty" class="hint" hidden>검색 결과가 없습니다.</p>
-  </fieldset>
-  <fieldset><legend>강사</legend><div id="gangsa" class="teacher-grid" aria-label="강사 지정"></div>
-    <p class="hint">주당 출근 일수는 상한입니다. 제한 없음이면 어느 요일이든 배치합니다.</p><div id="gangsa-days"></div>
-  </fieldset>
-  <fieldset><legend>불편 가중치</legend><div class="weight-grid">
+  <div id="settings-panels"></div>
+  <template id="settings-roles">
+    <fieldset><legend>부장</legend>
+      <label class="search-field">교사 이름 검색<input id="buja-search" type="search" placeholder="이름 검색" autocomplete="off"></label>
+      <div id="buja" class="teacher-grid" aria-label="부장 지정"></div><p id="buja-empty" class="hint" hidden>검색 결과가 없습니다.</p>
+      <div data-policy-rules></div>
+    </fieldset>
+    <fieldset><legend>강사</legend><div id="gangsa" class="teacher-grid" aria-label="강사 지정"></div>
+      <p class="hint">주당 출근 일수는 상한입니다.</p><div id="gangsa-days"></div>
+    </fieldset>
+  </template>
+  <template id="settings-work"><p class="hint">강사는 이 규칙에서 제외합니다.</p></template>
+  <template id="settings-weights"><div class="weight-grid">
     <label>일별 시수<select id="over4" aria-describedby="over4-help"></select><span id="over4-help" class="hint">요일별 상한보다 적게 배치될수록 점수가 낮아집니다.</span></label>
     <label>3연강<select id="run3" aria-describedby="run3-help"></select><span id="run3-help" class="hint">주당 1·2·3·4·5회에 1·2·4·8·16점입니다.</span></label>
     <label>점심 끼임<select id="lunch" aria-describedby="lunch-help"></select><span id="lunch-help" class="hint">해당 날 수 1·2·3·4·5일에 1·2·4·8·16점입니다.</span></label>
     <label>1·7교시<select id="firstlast" aria-describedby="firstlast-help"></select><span id="firstlast-help" class="hint">화~금 1교시·월화목금 7교시 수업 일수에서 각각 2를 뺀 값입니다.</span></label>
-  </div></fieldset>
-  <fieldset><legend>하루 2회 허용 과목</legend><p class="hint">같은 날 최대 2회, 교시 간격 3 이상</p><div id="pairAllowList" class="editable-list"></div><button type="button" data-add="pair">+ 과목 추가</button></fieldset>
-  <fieldset><legend>종속 과목</legend><p class="hint">주과목과 따르는 과목은 같은 시간에 겹치지 않게 배치합니다.</p><div id="dependents" class="editable-list"></div><button type="button" data-add="dependent">+ 추가</button></fieldset>
-  <fieldset><legend>블록 금지 칸</legend><p class="hint">선택한 칸에는 해당 블록을 배치하지 않습니다.</p><div id="blockTimeBan" class="editable-list"></div><button id="block-add" type="button" data-add="block">+ 블록 추가</button></fieldset>
+  </div></template>
+  <template id="settings-subjectOncePerDay"><fieldset><legend>하루 2회 허용 과목</legend><div id="pairAllowList" class="editable-list"></div><button type="button" data-add="pair">+ 과목 추가</button></fieldset></template>
+  <template id="settings-dependents"><div id="dependents" class="editable-list"></div><button type="button" data-add="dependent">+ 종속 과목 추가</button></template>
+  <template id="settings-blockTimeBan"><div id="blockTimeBan" class="editable-list"></div><button id="block-add" type="button" data-add="block">+ 블록 추가</button></template>
   <details class="auxiliary"><summary>이전 설정 파일 불러오기</summary><label>설정 JSON<input id="settings" type="file" accept=".json,application/json"></label></details>
-  <details><summary>적용되는 규칙 보기</summary><div class="table-wrap"><table><thead><tr><th scope="col">규칙</th><th scope="col">적용</th></tr></thead><tbody>
-    <tr><td>교사 실제 시간 중복 금지, 학급 31칸, 블록 하루 1회·같은 학년 중복 금지</td><td>고정</td></tr>
-    <tr><td>부장 금1 반수업 제외(진로 예외), 3학년 진로 금1</td><td>고정</td></tr>
-    <tr><td>일반교사 1·7교시 각 2~3일, 매일 2시간 이상, 최대 월4·화5·수3·목5·금5</td><td>고정 · 강사 제외</td></tr>
-    <tr><td>점심 보장, 최대 3연강, 과목별 하루 1회</td><td>고정 · 강사 제외</td></tr>
-    <tr><td>미술 인접 2시간 + 다른 날 1시간(4→5 제외)</td><td>고정</td></tr>
-    <tr><td>부장·강사, 불편 가중치, 하루 2회, 강사 출근일수, 종속 과목, 블록 금지 칸</td><td>위 설정 적용</td></tr>
-    <tr><td>0단계는 시작점 탐색 보조이며 결과로 채택하지 않음</td><td>선택</td></tr>
-    <tr><td>artBlock · noLunchBlock · spread · coverage · coverageSubjects · bujaFridayP1Forbidden</td><td>미적용</td></tr>
-  </tbody></table></div></details>
   <p id="draft-status" class="hint" role="status"></p>
 </section>
 <section class="step-panel" aria-labelledby="warm-title">

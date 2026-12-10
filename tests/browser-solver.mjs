@@ -24,7 +24,7 @@ try{
   await h.sql('INSERT INTO ca_sheets(id,payload,revision) VALUES(?,?,?)','test',JSON.stringify(S.departmentPart(source,'test')),7);
   const model=exportSolverModel(source).model,base=await h.listen();
   const redirect=await fetch(base+'/solver.html',{redirect:'manual'});assert.equal(redirect.status,307);assert.equal(new URL(redirect.headers.get('location'),base).pathname,'/solver');
-  for(const path of ['/solver','/solver.html','/solver/worker.js','/solver/lib/wasm/cp_sat_runtime.wasm','/solver/lib/wasm/cp_sat_runtime_asyncify.wasm']){
+  for(const path of ['/solver','/solver.html','/solver/settings.css','/solver/worker.js','/solver/lib/wasm/cp_sat_runtime.wasm','/solver/lib/wasm/cp_sat_runtime_asyncify.wasm']){
     const r=await fetch(base+path);assert(r.ok,path);assert.equal(r.headers.get('cross-origin-opener-policy'),'same-origin');assert.equal(r.headers.get('cross-origin-embedder-policy'),'require-corp');
   }
   for(const path of ['/','/admin','/admin.html','/teacher.html','/assets/app.js']){
@@ -42,13 +42,30 @@ try{
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await page.locator('#allocation-stats .stat').count(),10);
   assert.equal(await page.locator('#preset').inputValue(),'normal');
+  const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
+  assert.equal(await panels.count(),5);assert.equal(await panels.locator('select[data-policy-rule]').count(),11);
+  assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
+  assert.deepEqual(await panels.locator('.settings-summary').allTextContents().then(s=>s.slice(0,4)),
+    ['5개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
+  assert.match(await page.locator('#summary-weights').innerText(),/일별 시수 약함 \(1\)/);
+  await roles.focus();await page.keyboard.press('Enter');await page.locator('#buja-search').fill('가상');
+  await page.locator('input[name="buja"]').check();
+  assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
+  const leadRule=page.getByLabel('부장 금요일 1교시 제외',{exact:true});
+  assert.equal(await leadRule.inputValue(),'true');await leadRule.selectOption({label:'사용 안 함'});
   await page.locator('#advanced summary').click();
   for(const [id,value] of Object.entries({limit1:'20',limit2:'0',limit3:'0',workers:'1'}))await page.locator('#'+id).fill(value);
-  await page.locator('#run').click();await page.waitForFunction(()=>document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
+  assert.equal(await page.locator('#run').evaluate(run=>{
+    run.click();
+    return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#settings,#block-add')].every(control=>control.disabled);
+  }),true);
+  await page.waitForFunction(()=>document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
   await page.waitForFunction(()=>document.getElementById('storage-status').textContent.includes('저장했습니다'));
   const jsonDownload=page.waitForEvent('download');await page.locator('#json').click();const firstDownload=await jsonDownload;
   const result=JSON.parse(await readFile(await firstDownload.path(),'utf8'));
   assert.equal(result.status,'SUCCESS');assert.equal(result.stages[1].status,'OPTIMAL');assert.equal(checkTimetable(model,result,result.options).ok,true);assert.equal(result.BAN_PLACE.length,31);
+  assert.equal(result.options.rules.leadFridayFirst,false);assert(result.BAN_PLACE.some(row=>row.d===4&&row.p===1));
+  assert.deepEqual(checkTimetable(model,result,{...result.options,rules:{leadFridayFirst:true}}).errors,['부장 금1']);
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
   const workbook=await page.evaluate(bytes=>{const wb=XLSX.read(new Uint8Array(bytes),{type:'array',cellStyles:true});return {names:wb.SheetNames,data:wb.SheetNames.map(name=>({rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}),widths:wb.Sheets[name]['!cols'].map(c=>c.wch)}))};},bytes);
@@ -59,9 +76,14 @@ try{
     assert.deepEqual(workbook.data[i].widths,expected[i].widths);
   }
   await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
-  await resizeViewport(page,{width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
+  await resizeViewport(page,{width:390,height:844});
+  for(const summary of await panels.locator('summary').all())if(await summary.evaluate(el=>!el.parentElement.open))await summary.click();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
   await page.reload();await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#warm-run').inputValue(),'saved');assert.match(await page.locator('#warm-summary').innerText(),/100%/);assert(await page.locator('#login').isHidden());
   assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),'1');
+  assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
+  assert.match(await page.locator('#draft-status').innerText(),/복원/);
   // Exercise the shipped fallback and pthread assets, even on Edge with JSPI.
   await page.route('**/solver/worker.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:'WebAssembly.promising=undefined;\n'+await response.text()});});
   await page.locator('#advanced summary').click();

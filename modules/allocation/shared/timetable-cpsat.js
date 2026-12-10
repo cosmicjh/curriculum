@@ -1,5 +1,6 @@
 // CP-SAT is injected: the browser and Node load different runtime entry points.
 import {checkTimetable} from './timetable-checker.js';
+import {POLICY_RULES} from './timetable-rules.js';
 
 export const PBD = [[2,3,4,5,6,7],[1,2,3,4,5,6,7],[1,2,3,4],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7]];
 export const RT = {'1':[0,1,2,3,4,6,7,8],'2':[0,1,2,3,4,6,7,8],'3':[0,1,2,3,5,6,7,8]};
@@ -11,18 +12,21 @@ const entries=map=>[...map].map(([k,v])=>[JSON.parse(k),v]);
 const values=map=>[...map.values()];
 const get=(map,...k)=>map.get(key(...k));
 const set=(map,k,v)=>map.set(key(...k),v);
-function chains(n){
+function chains(n,joinLunch){
   const adj=new Set(['1,2','2,3','3,4','3,5','4,6','5,6','6,7','7,8']), result=[];
+  if(joinLunch)adj.add('4,5');
   const extend=p=>{if(p.length===n){result.push(p);return;}for(let i=1;i<=8;i++)if(i>p.at(-1)&&adj.has(`${p.at(-1)},${i}`))extend([...p,i]);};
   for(let i=1;i<=8;i++)extend([i]);return result;
 }
 export function scoreBounds(weights={},hours=0){
+  // First/last each contribute -2 to 2, and stepCost caps any count at 16.
   const a=Math.abs(weights.over4??1)*(hours+22)+Math.abs(weights.firstlast??1)*4+16*(Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
   return [-a,a];
 }
 
 export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   const {CpModel,LinearExpr:E}=api, cm=new CpModel(), sum=xs=>E.sum(xs);
+  const rules=options.rules??{};
   const eq=(a,b)=>cm.add(E.from(a).eq(b)), le=(a,b)=>cm.add(E.from(a).le(b));
   const blocks=new Map(),slot=new Map(),secs=new Map(),y=new Map(),place=new Map(),subj=new Map(),banUnit=new Map();
   for(const [i,b] of m.blocks.entries()){
@@ -34,7 +38,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
     const sv=[];
     for(let si=0;si<info.len;si++){const v=cells(`s${g}${bc}${si}`);eq(sum(values(v)),1);set(slot,[g,bc,si],v);sv.push(v);}
     for(let d=0;d<5;d++){const vs=sv.flatMap(v=>PBD[d].map(p=>get(v,d,p)));if(vs.length>1)le(sum(vs),1);}
-    for(const [d,p] of options.blockTimeBan?.[bc]??[])for(let si=0;si<info.len;si++){const v=get(get(slot,g,bc,si),d,p);if(v)eq(v,0);}
+    if(rules.blockTimeBan!==false)for(const [d,p] of options.blockTimeBan?.[bc]??[])for(let si=0;si<info.len;si++){const v=get(get(slot,g,bc,si),d,p);if(v)eq(v,0);}
   }
   const bycell=new Map();
   for(const [[g,bc],info] of entries(blocks))for(let si=0;si<info.len;si++)for(const [[d,p],v] of entries(get(slot,g,bc,si)))group(bycell,key(g,d,p),v);
@@ -49,7 +53,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
       group(place,key(row.teacher,d,RT[g][p]),pl);group(subj,key(g,row.subject,d,p),pl);
     }
   }
-  for(const dep of options.dependents??[]){
+  if(rules.dependents!==false)for(const dep of options.dependents??[]){
     if(!dep.subject||!dep.follows?.length)continue;
     const grades=new Set(m.blocks.filter(r=>[dep.subject,...dep.follows].includes(r.subject)).map(r=>r.grade));
     for(const g of grades)for(const [d,p] of CELLS){
@@ -70,11 +74,11 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   for(const vs of raw().values())if(vs.length>1)le(sum(vs),1);
   const clsUnits=new Map();for(const bu of banUnit.values())for(const u of bu.units)group(clsUnits,key(bu.g,bu.cls),u);
   for(const [[g],units] of entries(clsUnits))for(const [d,p] of CELLS){const terms=[...units.map(u=>get(u.cells,d,p)),...(get(bycell,g,d,p)??[])];if(terms.length)eq(sum(terms),1);}
-  for(const bu of banUnit.values())if(m.buja.includes(bu.t)&&!bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),0);
-  for(const bu of banUnit.values())if(bu.g==='3'&&bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),1);
+  if(rules.leadFridayFirst!==false)for(const bu of banUnit.values())if(m.buja.includes(bu.t)&&!bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),0);
+  if(rules.careerFridayFirst!==false)for(const bu of banUnit.values())if(bu.g==='3'&&bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),1);
   const normal=new Map(),art=new Map();
-  for(const [i,bu] of banUnit)group(bu.art?art:normal,key(bu.g,bu.cls,bu.sub,bu.t),i);
-  for(const [[g,cls,sub,t],idxs] of entries(normal)){
+  for(const [i,bu] of banUnit)group(bu.art&&rules.artSplit!==false?art:normal,key(bu.g,bu.cls,bu.sub,bu.t),i);
+  if(rules.subjectOncePerDay!==false)for(const [[g,cls,sub,t],idxs] of entries(normal)){
     if(m.gangsa.includes(t))continue;
     for(let d=0;d<5;d++){
       const dv=idxs.flatMap(i=>banUnit.get(i).units.flatMap(u=>PBD[d].map(p=>[p,get(u.cells,d,p)])));
@@ -104,16 +108,17 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
     }le(sum(dus),N);
   }
   const occ=new Map();for(const [[t,d,rt],vs] of entries(raw())){const b=cm.newBoolVar(`oc_${t}_${d}_${rt}`);cm.addMaxEquality(b,vs);set(occ,[t,d,rt],b);}
-  for(const t of m.teachers){if(m.gangsa.includes(t))continue;for(let d=0;d<5;d++){const a=get(occ,t,d,4),b=get(occ,t,d,5);if(a&&b)le(sum([a,b]),1);}}
+  if(rules.lunchBreak!==false)for(const t of m.teachers){if(m.gangsa.includes(t))continue;for(let d=0;d<5;d++){const a=get(occ,t,d,4),b=get(occ,t,d,5);if(a&&b)le(sum([a,b]),1);}}
+  const runs4=rules.maxRun3===false?[]:chains(4,rules.lunchBreak===false);
   for(const t of m.teachers){
     if(m.gangsa.includes(t))continue;
-    for(const [tag,ds,rt] of [['f1',[1,2,3,4],1],['f7',[0,1,3,4],8]]){
+    if(rules.firstLastDays!==false)for(const [tag,ds,rt] of [['f1',[1,2,3,4],1],['f7',[0,1,3,4],8]]){
       const free=[];for(const d of ds){const has=get(occ,t,d,rt),f=cm.newBoolVar(`${tag}_${t}_${d}`);eq(has?sum([f,has]):f,1);free.push(f);}
       cm.add(E.from(sum(free)).ge(1));le(sum(free),2);
     }
-    for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),MAX[d]);}
-    if(dailyMin)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(2));}
-    for(let d=0;d<5;d++)for(const ch of chains(4)){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
+    if(rules.dailyMax!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),MAX[d]);}
+    if(dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(2));}
+    for(let d=0;d<5;d++)for(const ch of runs4){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
   }
   const units=[...banUnit.values()].flatMap(b=>b.units);
   return {cm,slot,blocks,secs,y,banUnit,place,total:units.length,placed:sum(units.map(u=>u.placed)),api};
@@ -129,8 +134,9 @@ export function stepCost(cm,terms,tag,weight,api){
   for(const [k,add] of [[1,1],[2,1],[3,2],[4,4],[5,8]]){const v=cm.newBoolVar(`ge${k}_${tag}`);cm.add(n.ge(k)).onlyEnforceIf(v);cm.add(n.le(k-1)).onlyEnforceIf(v.not());ges.push(v.times(add));}
   return E.from(E.sum(ges)).times(weight);
 }
-export function discomfortTerms(b,occ,teachers,weights={},hours={}){
+export function discomfortTerms(b,occ,teachers,weights={},hours={},rules={}){
   const {cm,api}=b,E=api.LinearExpr,w=k=>weights[k]??1,pen=new Map();
+  const runs3=chains(3,rules.lunchBreak===false);
   const and=(v,xs)=>{cm.addBoolAnd(xs).onlyEnforceIf(v);cm.addBoolOr(xs.map(x=>x.not())).onlyEnforceIf(v.not());};
   for(const t of teachers){
     const terms=[];
@@ -141,9 +147,9 @@ export function discomfortTerms(b,occ,teachers,weights={},hours={}){
       const daily=[];for(const [tag,a,c] of [['A',4,6],['B',3,5]]){const xs=[get(occ,t,d,a),get(occ,t,d,c)];if(xs.every(Boolean)){const v=cm.newBoolVar(`lun${tag}_${t}_${d}`);and(v,xs);daily.push(v);}}
       if(daily.length){const v=cm.newBoolVar(`lunday_${t}_${d}`);cm.addMaxEquality(v,daily);lunches.push(v);}
     }terms.push(stepCost(cm,lunches,`lun_${t}`,w('lunch'),api));
-    const runs=[];for(let d=0;d<5;d++)for(const ch of chains(3)){const xs=ch.map(rt=>get(occ,t,d,rt));if(xs.every(Boolean)){const v=cm.newBoolVar(`r3_${t}_${d}_${ch[0]}_${ch[2]}`);and(v,xs);runs.push(v);}}
+    const runs=[];for(let d=0;d<5;d++)for(const ch of runs3){const xs=ch.map(rt=>get(occ,t,d,rt));if(xs.every(Boolean)){const v=cm.newBoolVar(`r3_${t}_${d}_${ch[0]}_${ch[2]}`);and(v,xs);runs.push(v);}}
     terms.push(stepCost(cm,runs,`run_${t}`,w('run3'),api));
-    const [lo,hi]=scoreBounds(weights,hours[t]??0),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
+    const [lo,hi]=scoreBounds(weights,Object.hasOwn(hours,t)?hours[t]:0),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
   }return pen;
 }
 
@@ -191,8 +197,9 @@ export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=ne
     if(warmStart){const mapped=hintFromResult(m,warmStart,b);hint=mapped.hint;b.warmStart=mapped.stats;}applyHint(b,hint);if(b.total)b.cm.maximize(b.placed);else b.cm.minimize(0);
   }else{
     b.cm.add(b.total?E.from(b.placed).eq(bestPlaced):bestPlaced===0);applyHint(b,hint);
-    const teachers=m.teachers.filter(t=>!m.gangsa.includes(t)),bounds=teachers.map(t=>scoreBounds(options.weights,m.teacherTotal[t]??0));
-    b.pen=discomfortTerms(b,teacherOccupancy(b),teachers,options.weights,m.teacherTotal);
+    const teachers=m.teachers.filter(t=>!m.gangsa.includes(t)),hours=m.teacherTotal??{};
+    const bounds=teachers.map(t=>scoreBounds(options.weights,Object.hasOwn(hours,t)?hours[t]:0));
+    b.pen=discomfortTerms(b,teacherOccupancy(b),teachers,options.weights,hours,options.rules);
     b.maxpen=b.cm.newIntVar(Math.min(...bounds.map(x=>x[0]),...(bounds.length?[]:[0])),Math.max(...bounds.map(x=>x[1]),...(bounds.length?[]:[0])),'maxpen');
     for(const v of b.pen.values())b.cm.add(b.maxpen.ge(v));
     if(stage==='2')b.cm.minimize(b.maxpen);
@@ -212,6 +219,15 @@ export function validateModel(model,overrides={},limits=[1800,600,120]){
   if(new Set(m.teachers).size!==m.teachers.length)errors.push('teachers: 비어 있거나 중복된 교사 이름입니다.');
   const options=structuredClone(DEFAULT_OPTIONS);
   for(const s of [Object.hasOwn(m,'options')?m.options:{},overrides??{}])if(object(s))Object.assign(options,s);else errors.push('options는 객체여야 합니다.');
+  if(Object.hasOwn(options,'rules')){
+    const rules=options.rules;
+    if(!object(rules))errors.push('rules는 객체여야 합니다.');
+    else options.rules=Object.fromEntries(POLICY_RULES.map(({id,default:enabled})=>{
+      if(!Object.hasOwn(rules,id))return [id,enabled];
+      if(typeof rules[id]!=='boolean')errors.push(`rules.${id}: 불리언이어야 합니다.`);
+      return [id,rules[id]];
+    }));
+  }
   for(const role of ['buja','gangsa']){if(Object.hasOwn(options,role))m[role]=options[role];if(!Array.isArray(m[role])||m[role].some(t=>!m.teachers.includes(t)))errors.push(`${role}: teachers에 있는 이름의 배열이어야 합니다.`);options[role]=m[role];}
   if(typeof options.startLimit!=='number'||!Number.isFinite(options.startLimit)||options.startLimit<0||options.startLimit>86400)errors.push('0단계 제한 시간은 0~86400초 숫자여야 합니다.');
   if(!object(options.weights)||Object.values(options.weights).some(v=>!integer(v)||Math.abs(v)>1000000))errors.push('가중치는 절댓값 1000000 이하 정수여야 합니다.');
@@ -256,7 +272,11 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
   const checked=validateModel(model,overrides,limits),m=checked.model,options=checked.options;
   try{if(warmStart!==undefined&&warmStart!==null)validateWarmStart(warmStart);}catch(e){checked.errors.push(e.message);}
   const digest=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(sortedJSON(model))));
-  const result={modelHash:[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),options:options??overrides,stages:[],checker:{ok:null,status:'미실행',errors:[]},status:'UNKNOWN',adoptedStage:null};
+  let resultOptions=options??overrides;
+  if(resultOptions&&Object.hasOwn(resultOptions,'rules')&&!POLICY_RULES.some(({id})=>options?.rules?.[id]===false)){
+    resultOptions={...resultOptions};delete resultOptions.rules;
+  }
+  const result={modelHash:[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),options:resultOptions,stages:[],checker:{ok:null,status:'미실행',errors:[]},status:'UNKNOWN',adoptedStage:null};
   if(checked.errors.length)return {...result,status:'VALIDATION_ERROR',errors:checked.errors};
   let hint=new Map(),strictHint=new Map(),bestPlaced,bestMax;
   const initial={stage:'0',relaxed:'daily_min',status:'SKIPPED',objective:null,wall_time:0,adopted:false};result.stages.push(initial);

@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from ortools.sat.python import cp_model
-from tt_solver.validation import validate, DEFAULT_OPTIONS, score_bounds
+from tt_solver.validation import validate, DEFAULT_OPTIONS, POLICY_RULE_IDS, score_bounds
 from tt_solver.engine import build, solve, extract, discomfort_terms
 from tt_solver.checker import check
 from tt_solver.runner import run, read_json, atomic_json
@@ -222,6 +222,81 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result['adoptedStage'],'2.5')
         self.assertTrue(check(m,result,o)['ok'])
         self.assertLessEqual(score_bounds(o['weights'],12)[0],-100)
+
+    def test_policy_rule_validation(self):
+        raw = moving()
+        for rules in (None, [], True, 'dailyMin', {'dailyMin': 0}, {'dailyMin': 'false'}, {'dailyMin': None}):
+            with self.subTest(rules=rules):
+                self.assertTrue(any(e.startswith('rules') for e in validate(raw, {'rules': rules})[2]))
+        raw['options'] = {'rules': {'artSplit': False, 'retired': 'ignored'}}
+        _, options, errors = validate(raw)
+        self.assertEqual(errors, [])
+        self.assertEqual(options['rules'], {rule: rule != 'artSplit' for rule in POLICY_RULE_IDS})
+        _, options, errors = validate(raw, {'rules': {'dailyMax': False}})
+        self.assertEqual(errors, [])
+        self.assertEqual(options['rules'], {rule: rule != 'dailyMax' for rule in POLICY_RULE_IDS})
+
+    def test_switched_rules_and_scores(self):
+        path = Path(__file__).resolve().parents[2] / 'modules/allocation/tests/fixtures/timetable-cpsat/rules-off/input.json'
+        fixture = read_json(path)
+        m, options = self.normalized(fixture['model'], fixture['options'])
+        options['weights'] = dict(over4=0, lunch=0, run3=0, firstlast=10)
+        result = solve(m, options, (10, 5, 5))
+        self.assertEqual(result['status'], 'SUCCESS')
+        self.assertEqual(result['adoptedStage'], '2.5')
+        self.assertLess(result['scores']['가상교사'], 0)
+        self.assertTrue(check(m, result, options)['ok'])
+        self.assertEqual(len({r['d'] for r in result['BAN_PLACE'] if r['sub'] == '미술'}), 3)
+        for rule, error in [('dependents', '종속 과목 중복'), ('blockTimeBan', '블록 금지 칸'), ('artSplit', '미술 2+1 연강')]:
+            with self.subTest(rule=rule):
+                strict = dict(options, rules=dict(options['rules'], **{rule: True}))
+                self.assertEqual(check(m, result, strict)['errors'], [error])
+
+    def test_joined_lunch_counts_in_runs_and_scores(self):
+        root = Path(__file__).resolve().parents[2] / 'modules/allocation/tests/fixtures/timetable-cpsat/lunch-joined'
+        fixture = read_json(root/'input.json')
+        result = read_json(root/'checker.json')[0]['result']
+        m, options = self.normalized(fixture['model'], fixture['options'])
+        self.assertEqual(result['scores'], {'constructor': 4, 'toString': 0})
+        self.assertEqual(m['teacherTotal'].get('toString', 0), 0)
+        self.assertEqual(score_bounds(options['weights'], 4), (-16, 16))
+        self.assertTrue(check(m, result, options)['ok'])
+        enabled = dict(options, rules=dict(options['rules'], maxRun3=True))
+        self.assertEqual(check(m, result, enabled)['errors'], ['최대 3연강'])
+        enabled['rules']['lunchBreak'] = True
+        unjoined = dict(result, scores={'constructor': 2, 'toString': 0})
+        self.assertEqual(check(m, unjoined, enabled)['errors'], ['점심 보장'])
+
+    def test_builder_limits_consecutive_periods_across_joined_lunch(self):
+        teacher = '가상교사'
+        # The two displayed fourth periods occupy real slots 4 and 5.
+        monday = [('1', '1A', 2), ('1', '1B', 3), ('1', '1C', 4), ('3', '3A', 4)]
+        model = moving()
+        model['teachers'], model['gangsa'] = [teacher], []
+        model['blocks'] = [
+            dict(grade=grade, block=block, blockLen=1, div=block+'1', subject='가상선택', teacher=teacher, hours=1)
+            for grade, block, _ in monday
+        ]
+        model, _ = self.normalized(model)
+        for max_run3, expected in ((True, (cp_model.INFEASIBLE,)), (False, (cp_model.FEASIBLE, cp_model.OPTIMAL))):
+            with self.subTest(maxRun3=max_run3):
+                rules = dict(lunchBreak=False, dailyMin=False, firstLastDays=False, maxRun3=max_run3)
+                cm, slots, *_ = build(model, [], {}, rules=rules)
+                for grade, block, period in monday:
+                    cm.Add(slots[grade, block, 0][0, period] == 1)
+                self.assertIn(cp_model.CpSolver().Solve(cm), expected)
+
+    def test_result_serializes_rules_only_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for rules, included in (({}, False), ({'dailyMin': True}, False), ({'dailyMin': False}, True)):
+                with self.subTest(rules=rules):
+                    out = Path(tmp)
+                    run(moving(), {'rules': rules}, out, limits=(5, 0, 0))
+                    saved = read_json(out/'result.json')
+                    self.assertEqual(saved['status'], 'SUCCESS')
+                    self.assertEqual('rules' in saved['options'], included)
+                    if included:
+                        self.assertIs(saved['options']['rules']['dailyMin'], False)
 
     def test_checker_rejects_tampering_and_class_overlap(self):
         m,o=self.normalized(full_class());r=solve(m,o,(5,0,0));self.assertTrue(check(m,r,o)['ok'])

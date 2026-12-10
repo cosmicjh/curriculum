@@ -1,0 +1,81 @@
+.solver-shell .settings-panel {
+  margin: 0;
+  border-top: 1px solid var(--ui-line);
+}
+
+.settings-panel > summary {
+  padding: 12px 0;
+}
+
+.settings-summary {
+  margin-inline-start: 8px;
+  color: var(--ui-ink-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.settings-weight {
+  display: inline-block;
+  margin-inline-end: 10px;
+}
+
+.settings-body {
+  padding-bottom: 16px;
+}
+
+.settings-body > ul {
+  margin: 0;
+  padding-inline-start: 24px;
+}
+
+.solver-shell .settings-body > fieldset {
+  margin: 14px 0 0;
+  padding: 10px 0 0;
+}
+
+.settings-rule {
+  padding: 12px 0;
+  border-top: 1px solid var(--ui-line);
+}
+
+[data-policy-rules] > .settings-rule {
+  margin-top: 12px;
+}
+
+.settings-rule-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  align-items: center;
+  gap: 12px;
+}
+
+.solver-shell .settings-rule-control label,
+.solver-shell .settings-rule-control select,
+.solver-shell .settings-rule-control p {
+  margin: 0;
+}
+
+.settings-rule-control label {
+  font-weight: 600;
+}
+
+.settings-rule > .editable-list {
+  margin-top: 12px;
+}
+
+@media (max-width: 640px) {
+  .settings-summary {
+    display: block;
+    margin-inline-start: 16px;
+  }
+
+  .settings-rule-control {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .solver-shell .settings-rule-control select {
+    max-width: 140px;
+    min-height: 44px;
+  }
+}

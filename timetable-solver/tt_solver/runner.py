@@ -27,7 +27,7 @@ def atomic_json(path, value):
 
 
 def run(model, options, out, limits=(1800,600,120), warm_start=None, start_limit=None):
-    from .validation import validate
+    from .validation import POLICY_RULE_IDS, validate
     from .engine import solve
     from .checker import check
     from .excel import write_excel
@@ -52,7 +52,13 @@ def run(model, options, out, limits=(1800,600,120), warm_start=None, start_limit
                 validate_result(warm_start)
             except ValueError as error:
                 errors.append(str(error))
-        result = dict(modelHash=hashlib.sha256(json.dumps(model, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest(), options=effective or options or {}, stages=[], checker={'ok':None,'status':'미실행','errors':[]})
+        result_options = effective or options or {}
+        if isinstance(result_options, dict) and 'rules' in result_options:
+            rules = effective.get('rules') if effective else None
+            if not isinstance(rules, dict) or not any(rules.get(rule) is False for rule in POLICY_RULE_IDS):
+                result_options = dict(result_options)
+                del result_options['rules']
+        result = dict(modelHash=hashlib.sha256(json.dumps(model, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest(), options=result_options, stages=[], checker={'ok':None,'status':'미실행','errors':[]})
         if errors:
             result.update(status='VALIDATION_ERROR', errors=errors)
         else:

@@ -38,6 +38,29 @@ def cases():
     m['bans'][9]['subject']=m['bans'][11]['subject']='분리'
     yield 'normal-pair',m,{'pairAllowList':['분리'],'weights':{'over4':-2,'lunch':3,'run3':2,'firstlast':4}}
 
+    m=copy.deepcopy(base)
+    m['teachers']+=['가상강사2','가상교사'];m['gangsa'].append('가상강사2');m['buja']=['가상강사']
+    m['classes']={'3':1}
+    m['blocks']=[dict(m['blocks'][0],grade='3',block='3A',blockLen=1,div='3A1',subject='주과목',hours=1),
+                 dict(m['blocks'][0],grade='3',block='3A',blockLen=1,div='3A2',subject='후속',teacher='가상강사2',hours=1)]
+    m['bans']=[dict(r,grade='3',hours=26 if i==0 else 3,teacher='가상강사' if i==0 else '가상교사') for i,r in enumerate(full['bans'])]
+    m['bans'].append(dict(grade='3',cls='1',subject='진로',teacher='가상강사',hours=1))
+    yield 'rules-off',m,{
+        'rules':dict.fromkeys(('leadFridayFirst','firstLastDays','dailyMin','artSplit','careerFridayFirst','dependents','blockTimeBan'),False),
+        'blockTimeBan':{'3A':[list(cell) for cell in CELLS]}, 'dependents':[{'subject':'주과목','follows':['후속']}],
+    }
+
+    m = copy.deepcopy(full)
+    m['classes'] = {'1': 1}
+    m['teachers'] += ['constructor', 'toString']
+    m['bans'][1].update(subject='반복 과목', teacher='constructor', art=False)
+    m['blocks'] = [dict(grade='3', block='3A', blockLen=1, div='3A1', subject='이동', teacher='constructor', hours=1)]
+    yield 'lunch-joined', m, {
+        'rules': dict.fromkeys(('firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3', 'subjectOncePerDay'), False),
+        'weights': dict(over4=0, run3=1, lunch=0, firstlast=0),
+        'blockTimeBan': {'3A': [list(cell) for cell in CELLS if cell != (0, 4)]},
+    }
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -47,7 +70,8 @@ def export(raw, overrides, target, name, previous=None):
     strict={}; best_placed=sum(r['hours'] for r in m['bans']); best_max=0
     result=None
     for stage in ('0','1','2','2.5'):
-        v=engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],daily_min=stage!='0')
+        v=engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],
+                       daily_min=stage!='0',rules=o.get('rules'))
         cm,slot,blocks,sb,y,bu,place,total,placed=v
         pen=None
         if stage in ('0','1'):
@@ -60,7 +84,7 @@ def export(raw, overrides, target, name, previous=None):
             teachers=[t for t in m['teachers'] if t not in m['gangsa']]
             bounds=[score_bounds(o['weights'],m['teacherTotal'].get(t,0)) for t in teachers]
             occ=engine.teacher_occupancy(cm,slot,blocks,sb,y,bu,place,m['teachers'])
-            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'])
+            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'],rules=o.get('rules'))
             mx=cm.NewIntVar(min([b[0] for b in bounds] or [0]),max([b[1] for b in bounds] or [0]),'maxpen')
             for p in pen.values():cm.Add(mx>=p)
             if stage=='2':cm.Minimize(mx)
@@ -70,6 +94,10 @@ def export(raw, overrides, target, name, previous=None):
         pb=cp_model_pb2.CpModelProto.FromString(path.read_bytes())
         write(f'{stage}.json',MessageToDict(pb))
         if stage=='1':
+            if name == 'lunch-joined':
+                # Fix the checker sample at real slots 2, 3, 4, 5 after exporting the proto.
+                for unit, period in zip(bu[1]['units'], (2, 3, 4)):
+                    cm.Add(unit['cells'][0, period] == 1)
             s=cp_model.CpSolver();s.parameters.max_time_in_seconds=20;s.parameters.num_search_workers=1
             status=s.Solve(cm);assert status in (cp_model.OPTIMAL,cp_model.FEASIBLE),(name,s.StatusName(status))
             strict=hints.capture(s,slot,y,bu,include_bans=False);write('strict-hint.json',strict)
