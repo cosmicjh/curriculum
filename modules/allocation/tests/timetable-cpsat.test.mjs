@@ -87,6 +87,60 @@ test('Python parity for rule parameter input errors and isolated checker violati
   assert.ok(hinted.vars.length<previous.vars.length);
 });
 
+test('every setting rejects duplicate cells',()=>{
+  const cells=[[4,1],[4,1]];
+  const cases=[
+    [{calendar:cells},'수업 칸은 중복 없는'],
+    [{leadExclusion:{cells,exceptSubjects:[]}},'부장 제외 칸과 예외'],
+    [{fixedPlacements:[{grade:'3',subject:'지정',cells}]},'고정 배치의 학년'],
+    [{teacherAvailability:{가상부장:cells}},'교사별 배치 가능 칸은'],
+    [{blockTimeBan:{'3A':cells}},'블록 금지 칸은'],
+  ];
+  for(const [overrides,prefix] of cases){
+    assert.ok(validateModel(params.model,{...params.options,...overrides}).errors.some(e=>e.startsWith(prefix)),prefix);
+  }
+});
+
+test('explicit 2+1 subjects require three hours in each class and teacher group',()=>{
+  const raw=structuredClone(params.model),o=params.options;
+  const row=raw.bans.find(r=>r.subject==='실습');
+  row.hours=1;
+  raw.bans.push({...row,hours:2});
+  assert.deepEqual(validateModel(raw,o).errors,[]);
+  raw.bans.at(-1).teacher='가상교사';
+  const error='실습: 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.';
+  assert.deepEqual(validateModel(raw,o).errors,[error]);
+  assert.deepEqual(validateModel(raw,{...o,rules:{artSplit:false}}).errors,[error]);
+  const {splitSubjects,...inherited}=o;
+  row.art=true;
+  assert.deepEqual(validateModel(raw,inherited).errors,[]);
+});
+
+test('daily minimum and maximum must agree on active weekdays when both apply',async()=>{
+  const {model}=await json(new URL('small/input.json',root));
+  const calendar=[[0,2]],dailyMax=[1,0,0,0,0];
+  assert.deepEqual(validateModel(model,{calendar,dailyMax}).errors,
+    ['월요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.']);
+  for(const rule of ['dailyMin','dailyMax'])assert.deepEqual(validateModel(model,{calendar,dailyMax,rules:{[rule]:false}}).errors,[]);
+  assert.deepEqual(validateModel(model,{calendar,dailyMax:[2,0,0,0,0]}).errors,[]);
+});
+
+test('out-of-calendar result rows are rejected and excluded from checker counts',async()=>{
+  const {model,options}=validateModel(params.model,params.options);
+  const [{result}]=await json(new URL('checker.json',paramDir));
+  for(const [kind,index,error] of [
+    ['BAN_PLACE',result.BAN_PLACE.findIndex(r=>r.sub==='실습'),'수업 시간 범위'],
+    ['SEC_PLACE',0,'수업 시간 범위'],['blockSlots',0,'블록 시간 범위'],
+  ]){
+    const missing=structuredClone(result);missing[kind].splice(index,1);
+    const partial=checkTimetable(model,missing,options);
+    for(const [d,p] of [[5,2],[2,7],[0,8]]){
+      const invalid=structuredClone(result);Object.assign(invalid[kind][index],{d,p});
+      assert.deepEqual(checkTimetable(model,invalid,options),{...partial,errors:[...partial.errors,error].sort()});
+    }
+  }
+});
+
 test('changed calendar and parameters solve and round trip through result settings',async()=>{
   const result=await solveTimetable(params.model,{...params.options,startLimit:5},api,{limits:[10,5,5],workers:1});
   assert.equal(result.status,'SUCCESS',JSON.stringify(result.checker));

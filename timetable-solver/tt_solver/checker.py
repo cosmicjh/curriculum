@@ -15,6 +15,10 @@ def check(model, result, options):
     rules = options.get('rules', {})
     calendar = calendar_cells(options)
     by_day = periods_by_day(calendar)
+
+    def valid_cell(d, p):
+        return type(d) in (int, float) and type(p) in (int, float) and (d,p) in calendar
+
     defaults = parameter_defaults(model, calendar)
     lead = options.get('leadExclusion', defaults['leadExclusion'])
     lead_cells = set(map(tuple, lead['cells']))
@@ -39,7 +43,9 @@ def check(model, result, options):
         try:
             g, bc, si, d, p = (r[k] for k in ('g', 'block', 'slot', 'd', 'p'))
             require((g,bc) in lengths and type(si) is int and 0 <= si < lengths.get((g,bc),0), '未知 블록 슬롯')
-            require(type(d) is int and type(p) is int and (d,p) in calendar, '블록 시간 범위')
+            if not valid_cell(d, p):
+                errors.append('블록 시간 범위')
+                continue
             require((g,bc,si) not in seen_slot, '블록 슬롯 번호 중복')
             seen_slot.add((g,bc,si))
             slot_by[g,bc].append((d,p))
@@ -54,7 +60,6 @@ def check(model, result, options):
     require(all(v == 1 for v in grade_block.values()), '동일 학년 블록 중복')
     occupancy, section_cells, cls_cells = Counter(), Counter(), Counter()
     hours, groups, moving = Counter(), defaultdict(list), set()
-    valid_rows = []
     for kind, key in (('blocks','SEC_PLACE'), ('bans','BAN_PLACE'), ('bans','UNPLACED')):
         for r in result.get(key, []):
             try:
@@ -65,13 +70,14 @@ def check(model, result, options):
                     require(False, '미배치 시수 존재')
                     continue
                 d,p,g,t = r['d'],r['p'],r['g'],r['t']
-                require(type(d) is int and type(p) is int and (d,p) in calendar, '수업 시간 범위')
+                if not valid_cell(d, p):
+                    errors.append('수업 시간 범위')
+                    continue
                 rt = RT[g][p]
                 if rules.get('teacherAvailability', True) and t in available:
                     require((d,p) in available[t], '교사별 배치 가능 칸')
                 occupancy[t,d,rt] += 1
                 hours[r['rowId']] += 1
-                valid_rows.append(r)
                 if kind == 'blocks':
                     require((d,p) in slot_by[g,r['block']], '이동수업과 블록 슬롯 불일치')
                     section_cells[g,r['block'],r['div'],r['sub'],d,p] += 1

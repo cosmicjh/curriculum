@@ -21,7 +21,8 @@ export function checkTimetable(model,result,options=result.options??model.option
   for(const r of result.blockSlots??[]){
     if(!r||!['g','block','slot','d','p'].every(k=>Object.hasOwn(r,k))){errors.add('블록 슬롯 형식 오류');continue;}
     const {g,block:bc,slot:si,d,p}=r,k=key(g,bc);
-    require(lengths.has(k)&&Number.isInteger(si)&&si>=0&&si<lengths.get(k),'未知 블록 슬롯');require(valid(d,p),'블록 시간 범위');
+    require(lengths.has(k)&&Number.isInteger(si)&&si>=0&&si<lengths.get(k),'未知 블록 슬롯');
+    if(!valid(d,p)){errors.add('블록 시간 범위');continue;}
     require(!seen.has(key(g,bc,si)),'블록 슬롯 번호 중복');seen.add(key(g,bc,si));
     if(!slotBy.has(k))slotBy.set(k,[]);slotBy.get(k).push([d,p]);inc(gradeBlock,g,d,p);
     if(rules.blockTimeBan!==false)require(!(options.blockTimeBan?.[bc]??[]).some(c=>key(...c)===key(d,p)),'블록 금지 칸');
@@ -36,7 +37,9 @@ export function checkTimetable(model,result,options=result.options??model.option
       const fields=[['g','grade'],['sub','subject'],['t','teacher'],...(kind==='blocks'?[['block','block'],['div','div']]:[['cls','cls']])];
       if(fields.some(([a])=>!Object.hasOwn(r,a)))throw Error();require(fields.every(([a,b])=>r[a]===o[b]),'배당행 내용 변조');
       if(k==='UNPLACED'){require(false,'미배치 시수 존재');continue;}
-      const {d,p,g,t}=r;require(valid(d,p),'수업 시간 범위');if(!RT[g]?.[p])throw Error();
+      const {d,p,g,t}=r;
+      if(!valid(d,p)){errors.add('수업 시간 범위');continue;}
+      if(!RT[g]?.[p])throw Error();
       if(rules.teacherAvailability!==false&&Object.hasOwn(availability,t))require(hasCell(availability[t],d,p),'교사별 배치 가능 칸');
       inc(occupancy,t,d,RT[g][p]);inc(hours,r.rowId);
       if(kind==='blocks'){

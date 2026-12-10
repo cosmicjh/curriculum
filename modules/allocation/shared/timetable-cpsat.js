@@ -1,6 +1,6 @@
 // CP-SAT is injected: the browser and Node load different runtime entry points.
 import {checkTimetable} from './timetable-checker.js';
-import {DEFAULT_CALENDAR,GRID,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
+import {DEFAULT_CALENDAR,GRID,DAYS,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
 
 export {PBD,RT} from './timetable-rules.js';
 const key=(...parts)=>JSON.stringify(parts);
@@ -237,11 +237,11 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
   if(!Array.isArray(options.pairAllowList)||options.pairAllowList.some(s=>typeof s!=='string'))errors.push('pairAllowList는 과목명 배열이어야 합니다.');
   if(!object(options.gangsaDayCount)||Object.entries(options.gangsaDayCount).some(([t,n])=>!Array.isArray(m.gangsa)||!m.gangsa.includes(t)||!range(n,1,5)))errors.push('강사 출근일수는 지정 강사의 1~5일 상한이어야 합니다.');
   if(!Array.isArray(options.dependents)||options.dependents.some(d=>!object(d)||typeof d.subject!=='string'||!Array.isArray(d.follows)||d.follows.some(s=>typeof s!=='string')))errors.push('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.');
-  const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c));
+  const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c))&&new Set(cs.map(c=>key(...c))).size===cs.length;
   let calendar=DEFAULT_CALENDAR;
   if(Object.hasOwn(options,'calendar')){
     const cs=options.calendar;
-    if(!pairs(cs,GRID)||(!draft&&!cs.length)||new Set(cs.map(c=>key(...c))).size!==cs.length)errors.push('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.');
+    if(!pairs(cs,GRID)||(!draft&&!cs.length))errors.push('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.');
     else options.calendar=calendar=GRID.filter(([d,p])=>hasCell(cs,d,p));
   }
   const validCells=cs=>pairs(cs,calendar);
@@ -273,9 +273,25 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
       const days=options.firstLastDays;
       if(!object(days)||!rangePair(days.first)||!rangePair(days.last))errors.push('1·7교시 일수는 각각 0~5의 최소·최대 순서여야 합니다.');
     }
-    if(Object.hasOwn(options,'dailyMin')&&!range(options.dailyMin,0,7))errors.push('하루 최소 시수는 0~7 정수여야 합니다.');
-    if(Object.hasOwn(options,'dailyMax')&&(!Array.isArray(options.dailyMax)||options.dailyMax.length!==5||options.dailyMax.some(n=>!range(n,0,7))))errors.push('요일별 최대 시수는 0~7 정수 5개여야 합니다.');
-    if(Object.hasOwn(options,'splitSubjects')&&!subjects(options.splitSubjects))errors.push('2+1 과목은 반수업 과목명 배열이어야 합니다.');
+    const minimum=Object.hasOwn(options,'dailyMin')?options.dailyMin:defaults.dailyMin;
+    const maxima=Object.hasOwn(options,'dailyMax')?options.dailyMax:defaults.dailyMax;
+    const validMin=range(minimum,0,7),validMax=Array.isArray(maxima)&&maxima.length===5&&maxima.every(n=>range(n,0,7));
+    if(!validMin)errors.push('하루 최소 시수는 0~7 정수여야 합니다.');
+    if(!validMax)errors.push('요일별 최대 시수는 0~7 정수 5개여야 합니다.');
+    if(!draft&&validMin&&validMax&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
+      for(const [d,day] of DAYS.entries())if(minimum>maxima[d]&&calendar.some(([dayIndex])=>dayIndex===d)){
+        errors.push(day+'요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.');
+      }
+    }
+    if(Object.hasOwn(options,'splitSubjects')){
+      if(!subjects(options.splitSubjects))errors.push('2+1 과목은 반수업 과목명 배열이어야 합니다.');
+      else if(!draft&&options.splitSubjects.length){
+        const ineligible=ineligibleSplitSubjects(m.bans);
+        for(const sub of new Set(options.splitSubjects))if(ineligible.has(sub)){
+          errors.push(sub+': 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.');
+        }
+      }
+    }
     const fixed=Object.hasOwn(options,'fixedPlacements')?options.fixedPlacements:defaults.fixedPlacements;
     if(!Array.isArray(fixed)||fixed.some(r=>!object(r)||!m.bans.some(b=>b.grade===r.grade&&b.subject===r.subject)||!validCells(r.cells)))errors.push('고정 배치의 학년, 반수업 과목과 수업 칸을 확인하세요.');
     else if(!draft&&options.rules?.careerFridayFirst!==false)for(const {grade,subject,cells} of fixed)if(!cells.length)errors.push(grade+'학년 '+subject+': 고정 배치 칸이 수업 칸 안에 없습니다.');

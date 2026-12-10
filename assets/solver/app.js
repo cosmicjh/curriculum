@@ -1,11 +1,19 @@
 import {exportSolverModel} from '../course-allocation/shared/timetable-model.js';
 import {DEFAULT_OPTIONS,validateModel,validateWarmStart} from '../course-allocation/shared/timetable-cpsat.js';
 import {checkTimetable} from '../course-allocation/shared/timetable-checker.js';
-import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
+import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
 import {teacherRows,makeWorkbook} from './excel.js';
 import {storedResult} from './storage.js';
 
 const cellValues=node=>[...node.querySelectorAll('[data-cell]:checked')].map(el=>el.value.split(',').map(Number));
+const formNumber=el=>el.value===''?NaN:Number(el.value);
+const fixedRows=root=>[...root.querySelectorAll('[data-fixed]')].map(row=>{
+  const [grade,subject]=[...row.querySelectorAll('select')].map(el=>el.value);
+  return {grade,subject,cells:cellValues(row)};
+});
+const teacherRowsInSettings=root=>[...root.querySelectorAll('[data-teacher-row]')].map(row=>({
+  teacher:row.querySelector('select').value,cells:cellValues(row),
+}));
 const weights=['over4','run3','lunch','firstlast'];
 export function readControlOptions(root){
   const all=(selector,node=root)=>[...node.querySelectorAll(selector)];
@@ -21,22 +29,15 @@ export function readControlOptions(root){
     if(!blocks.has(block))blocks.set(block,new Map());
     for(const cell of cellValues(row))blocks.get(block).set(cell.join(','),cell);
   }
-  const teacherAvailability=new Map();
-  for(const row of all('[data-teacher-row]')){
-    const t=row.querySelector('select').value;
-    if(t)teacherAvailability.set(t,cellValues(row));
-  }
-  const fixedPlacements=all('[data-fixed]').map(row=>{
-    const [grade,subject]=all('select',row).map(el=>el.value);
-    return {grade,subject,cells:cellValues(row)};
-  }).filter(row=>row.grade&&row.subject);
+  const teacherAvailability=Object.fromEntries(teacherRowsInSettings(root).filter(row=>row.teacher).map(row=>[row.teacher,row.cells]));
+  const fixedPlacements=fixedRows(root).filter(row=>row.grade&&row.subject);
   const [firstMin,firstMax,lastMin,lastMax]=numbers('firstLastDays');
   return {buja,gangsa,rules,calendar:cellValues(byId('calendar')),leadExclusion:{cells:cellValues(byId('leadExclusion')),exceptSubjects:all('#exceptSubjects input:checked').map(el=>el.value)},
     firstLastDays:{first:[firstMin,firstMax],last:[lastMin,lastMax]},dailyMin:numbers('dailyMin')[0],dailyMax:numbers('dailyMax'),
-    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability:Object.fromEntries(teacherAvailability),weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan:Object.fromEntries([...blocks].map(([block,cells])=>[block,[...cells.values()]])),startLimit:Number(root.querySelector('#startLimit').value)};
+    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability,weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan:Object.fromEntries([...blocks].map(([block,cells])=>[block,[...cells.values()]])),startLimit:formNumber(byId('startLimit'))};
 }
 export function readRunSettings(root){
-  return {options:readControlOptions(root),limits:[1,2,3].map(i=>Number(root.querySelector('#limit'+i).value)),workers:Number(root.querySelector('#workers').value)};
+  return {options:readControlOptions(root),limits:[1,2,3].map(i=>formNumber(root.querySelector('#limit'+i))),workers:formNumber(root.querySelector('#workers'))};
 }
 
 async function start(){
@@ -121,7 +122,7 @@ function cellGrid(label,cells,calendar,editableCalendar=false){
         ${unavailable?'disabled data-unavailable':hasCell(cells,i,p)?'checked':''}></td>`;
     }).join('')}</tr>`).join('')}</tbody></table>`;
 }
-const choices=(subjects,selected)=>subjects.map(s=>`<label class="teacher-choice"><input type="checkbox" value="${esc(s)}" ${selected.includes(s)?'checked':''}><span>${esc(s)}</span></label>`).join('');
+const choices=(subjects,selected,ineligible=new Set())=>subjects.map(s=>`<label class="teacher-choice"><input type="checkbox" value="${esc(s)}" ${selected.includes(s)?'checked':''}><span>${esc(s)}${ineligible.has(s)?' (주 3시간 요건 미충족)':''}</span></label>`).join('');
 const numberSelect=(label,value,max)=>`<label>${label}<select aria-label="${label}">${Array.from({length:max+1},(_,n)=>`<option value="${n}" ${n===value?'selected':''}>${n}</option>`).join('')}</select></label>`;
 function blockRow(block='',cells=[],calendar=cellValues($('calendar'))){
   return `<div class="block-row" data-block><div class="option-row"><label>블록<select aria-label="금지 시간 블록">${selectOptions(blockNames(),block,'블록 선택')}</select></label><button type="button" data-remove aria-label="블록 금지 칸 삭제">삭제</button></div>${cellGrid('체크한 칸은 배치 금지',cells,calendar)}</div>`;
@@ -156,7 +157,7 @@ function apply(o){
   $('calendar-status').textContent='';
   $('leadExclusion').innerHTML=cellGrid('부장 제외 칸',settings.leadExclusion.cells,calendar);
   $('exceptSubjects').innerHTML=choices(banSubjects(),settings.leadExclusion.exceptSubjects);
-  $('splitSubjects').innerHTML=choices(banSubjects(),settings.splitSubjects);
+  $('splitSubjects').innerHTML=choices(banSubjects(),settings.splitSubjects,ineligibleSplitSubjects(model.bans));
   $('splitSubjects').toggleAttribute('data-inherited',!Object.hasOwn(o,'splitSubjects'));
   $('firstLastDays').innerHTML=[['1교시',settings.firstLastDays.first],['7교시',settings.firstLastDays.last]].map(([label,[min,max]])=>numberSelect(label+' 최소',min,5)+numberSelect(label+' 최대',max,5)).join('');
   $('dailyMin').innerHTML=numberSelect('하루 최소',settings.dailyMin,7);
@@ -174,13 +175,15 @@ function apply(o){
   filterTeachers();renderStats();settingsSummaries();
 }
 function checkSettings(){
-  const solverErrors=model?validateModel(model,readControlOptions(document)).errors:[];
+  if(!model)return;
+  const {options,limits,workers}=readRunSettings(document);
+  const solverErrors=validateModel(model,options,limits).errors;
+  if(!Number.isInteger(workers)||workers<1||workers>32)solverErrors.push('워커 수는 1~32 정수로 입력하세요.');
   const errors=[...exportIssues.errors,...solverErrors],warnings=exportIssues.warnings;
   issueCounts={errors:errors.length,warnings:warnings.length};
   $('issue-summary').textContent='오류 '+errors.length+'건 · 경고 '+warnings.length+'건 보기';
   $('issues').innerHTML=[...errors,...warnings].map(e=>'<li>'+esc(e)+'</li>').join('');
-  const term=model?.source.term??summaryModel?.source.term;
-  if(model)$('validation').textContent=term+(errors.length?' · 오류 '+errors.length+'건 · 설정과 배당을 확인하세요.':' · 점검 통과');
+  $('validation').textContent=model.source.term+(errors.length?' · 오류 '+errors.length+'건 · 설정과 배당을 확인하세요.':' · 점검 통과');
   if(solverErrors.length)$('issues').closest('details').open=true;
   renderStats();
 }
@@ -199,9 +202,26 @@ function presetSummary(){
 }
 function persist(){
   if(!model||loading)return;
-  const value=readRunSettings(document);drafts.set(model.source.term,value);
+  const pending={
+    fixed:fixedRows(document).filter(row=>!row.grade||!row.subject),
+    teachers:teacherRowsInSettings(document).filter(row=>!row.teacher).map(row=>row.cells),
+  };
+  const value={...readRunSettings(document),pending};
+  drafts.set(model.source.term,value);
   try{sessionStorage.setItem('timetable.solver.settings:'+model.source.term,JSON.stringify(value));$('draft-status').textContent='설정을 이 탭에 보관했습니다.';}
   catch{$('draft-status').textContent='설정은 메모리에만 유지됩니다. 새로고침하면 사라질 수 있습니다.';}
+}
+function restorePendingRows(pending){
+  const calendar=cellValues($('calendar'));
+  const cellsInCalendar=cells=>Array.isArray(cells)?cells.filter(c=>Array.isArray(c)&&c.length===2&&hasCell(calendar,...c)):[];
+  for(const row of Array.isArray(pending?.fixed)?pending.fixed:[]){
+    const grade=model.bans.some(r=>r.grade===row?.grade)?row.grade:'';
+    $('fixedPlacements').insertAdjacentHTML('beforeend',fixedRow({grade,cells:cellsInCalendar(row?.cells)},calendar));
+  }
+  for(const cells of Array.isArray(pending?.teachers)?pending.teachers:[]){
+    $('teacherAvailability').insertAdjacentHTML('beforeend',teacherRow('',cellsInCalendar(cells),calendar));
+  }
+  updateTeacherChoices();
 }
 function restoreDraft(){
   let draft=drafts.get(model.source.term);
@@ -210,6 +230,7 @@ function restoreDraft(){
     const checked=validateModel(model,draft.options,draft.limits,{draft:true});
     if(!checked.errors.length&&Array.isArray(draft.limits)&&draft.limits.length===3&&Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32){apply(checked.options);draft.limits.forEach((n,i)=>$('limit'+(i+1)).value=n);$('workers').value=draft.workers;$('draft-status').textContent='보관한 설정을 복원했습니다.';}
     else $('draft-status').textContent='이전 설정이 현재 배당과 다릅니다. 현재 배당의 기본값을 표시합니다.';
+    restorePendingRows(draft.pending);
   }
   presetSummary();
 }
@@ -266,9 +287,10 @@ $('logout').onclick=async()=>{if(worker)stop('계산을 취소했습니다.');tr
 $('reload').onclick=load;
 buildSettingsPanels();
 $('buja-search').oninput=filterTeachers;
-$('preset').onchange=()=>{if(presets[$('preset').value])timeIds.forEach((k,i)=>$(k).value=presets[$('preset').value][i]);presetSummary();persist();};
+$('preset').onchange=()=>{if(presets[$('preset').value])timeIds.forEach((k,i)=>$(k).value=presets[$('preset').value][i]);presetSummary();checkSettings();update();persist();};
 $('form').addEventListener('input',event=>{
   if(timeIds.includes(event.target.id))presetSummary();
+  if(event.target.closest('#advanced')){checkSettings();update();}
   if(event.target.closest('#settings-panels'))return;
   if(event.target.id!=='buja-search'&&event.target.type!=='file')persist();
 });
@@ -316,7 +338,7 @@ $('settings').onchange=async()=>{
     const imported={...current,...s,weights:{...current.weights,...Object.fromEntries(Object.entries(s.weights??{}).map(([k,v])=>[k,Number(v)]))},...(s.pairAllow?{pairAllowList:s.pairAllow}:{}),...(s.bujaList?{buja:s.bujaList}:{}),...(s.gangsaList?{gangsa:s.gangsaList}:{}),...(s.gangsaDayCount?{gangsaDayCount:Object.fromEntries(Object.entries(s.gangsaDayCount).filter(([,n])=>Number(n)>0).map(([t,n])=>[t,Number(n)]))}:{})};
     const limits=s.limits??[1,2,3].map(i=>Number($('limit'+i).value)),checked=validateModel(model,imported,limits);
     if(checked.errors.length)throw Error(checked.errors.join(' · '));
-    apply(checked.options);checkSettings();limits.forEach((n,i)=>$('limit'+(i+1)).value=n);presetSummary();persist();message('설정을 불러왔습니다.');
+    apply(checked.options);limits.forEach((n,i)=>$('limit'+(i+1)).value=n);checkSettings();presetSummary();persist();message('설정을 불러왔습니다.');
   }catch(e){message(e.message);}finally{fileReading=false;update();}
 };
 function stages(items){

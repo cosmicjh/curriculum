@@ -80,13 +80,37 @@ try{
   assert.equal(await page.locator('[data-fixed]').getByLabel('고정 배치 칸 수 4교시').isDisabled(),true);
   assert.match(await page.locator('#issues').innerText(),/고정 배치 칸이 수업 칸 안에 없습니다/);
   await page.getByRole('button',{name:'고정 배치 삭제'}).click();
+  const split=page.getByLabel('가상과목 (주 3시간 요건 미충족)',{exact:true});
+  await split.check();
+  assert.match(await page.locator('#issues').innerText(),/학급·교사별 반수업은 주 3시간이어야/);
+  assert.equal(await page.locator('#run').isDisabled(),true);
+  await split.uncheck();
+  const chosenCells=await calendar.locator('input:checked').evaluateAll(inputs=>inputs.map(el=>el.value.split(',').map(Number)));
   await page.locator('#settings').setInputFiles({name:'settings.json',mimeType:'application/json',
-    buffer:Buffer.from(JSON.stringify({_type:'고교학점제_설정',_version:1,timetable:{dailyMin:1}}))});
+    buffer:Buffer.from(JSON.stringify({_type:'고교학점제_설정',_version:1,timetable:{dailyMin:1,teacherAvailability:{가상강사:chosenCells},fixedPlacements:[{grade:'3',subject:'가상과목',cells:chosenCells}]}}))});
   await page.waitForFunction(()=>document.getElementById('message').textContent==='설정을 불러왔습니다.');
   assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
   assert.match(await page.locator('#summary-work').innerText(),/세부값 변경/);
+  const teacherRows=page.locator('[data-teacher-row]'),fixedRows=page.locator('[data-fixed]');
+  await page.locator('button[data-add="teacher"]').click();
+  await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).check();
+  await page.locator('button[data-add="fixed"]').click();
+  await fixedRows.last().locator('[data-fixed-grade]').selectOption('3');
+  await fixedRows.last().getByLabel('고정 배치 칸 목 2교시',{exact:true}).check();
   await page.locator('#advanced summary').click();
   for(const [id,value] of Object.entries({limit1:'20',limit2:'0',limit3:'0',workers:'1'}))await page.locator('#'+id).fill(value);
+  for(const [id,bad,good,error] of [
+    ['startLimit','-1','0',/0단계 제한 시간/],
+    ['limit2','-1','0',/단계 제한 시간/],
+    ['workers','0','1',/워커 수/],
+  ]){
+    const input=page.locator('#'+id);
+    await input.fill(bad);
+    assert.match(await page.locator('#issues').innerText(),error);
+    assert.equal(await page.locator('#run').isDisabled(),true);
+    await input.fill(good);
+    assert.equal(await page.locator('#run').isEnabled(),true);
+  }
   assert.equal(await page.locator('#run').evaluate(run=>{
     run.click();
     return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,#settings,#block-add')].every(control=>control.disabled);
@@ -102,6 +126,8 @@ try{
   assert(!result.BAN_PLACE.some(row=>row.d===2&&row.p===4));
   assert.equal(result.options.firstLastDays.first[0],1);
   assert.equal(result.options.dailyMax[2],4);
+  assert.equal(result.options.fixedPlacements.length,1);
+  assert.deepEqual(Object.keys(result.options.teacherAvailability),['가상강사']);
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
   const workbook=await page.evaluate(bytes=>{const wb=XLSX.read(new Uint8Array(bytes),{type:'array',cellStyles:true});return {names:wb.SheetNames,data:wb.SheetNames.map(name=>({rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}),widths:wb.Sheets[name]['!cols'].map(c=>c.wch)}))};},bytes);
@@ -114,14 +140,27 @@ try{
   await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
   await resizeViewport(page,{width:390,height:844});
   for(const summary of await panels.locator('summary').all())if(await summary.evaluate(el=>!el.parentElement.open))await summary.click();
+  assert.equal(await teacherRows.count(),2);
+  assert.equal(await fixedRows.count(),2);
+  assert(await teacherRows.last().isVisible());
+  assert(await fixedRows.last().isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
   await page.reload();await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#warm-run').inputValue(),'saved');assert.match(await page.locator('#warm-summary').innerText(),/100%/);assert(await page.locator('#login').isHidden());
   assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),'1');
-  assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명 · 1개 꺼짐');
+  assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명 · 1개 꺼짐 · 세부값 변경');
   assert.equal(await calendar.getByLabel('수업 칸 월 1교시',{exact:true}).isChecked(),true);
   assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
   assert.match(await page.locator('#draft-status').innerText(),/복원/);
+  assert.equal(await teacherRows.count(),2);
+  assert.equal(await teacherRows.first().locator('select').inputValue(),'가상강사');
+  assert.equal(await teacherRows.last().locator('select').inputValue(),'');
+  assert.equal(await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).isChecked(),true);
+  assert.equal(await fixedRows.count(),2);
+  assert.equal(await fixedRows.first().locator('[data-fixed-subject]').inputValue(),'가상과목');
+  assert.equal(await fixedRows.last().locator('[data-fixed-grade]').inputValue(),'3');
+  assert.equal(await fixedRows.last().locator('[data-fixed-subject]').inputValue(),'');
+  assert.equal(await fixedRows.last().getByLabel('고정 배치 칸 목 2교시',{exact:true}).isChecked(),true);
   // Exercise the shipped fallback and pthread assets, even on Edge with JSPI.
   await page.route('**/solver/worker.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:'WebAssembly.promising=undefined;\n'+await response.text()});});
   await page.locator('#advanced summary').click();

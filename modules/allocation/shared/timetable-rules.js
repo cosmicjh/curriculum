@@ -49,6 +49,14 @@ export function firstLastPeriods(byDay,firstLast){
   return [['f1',1,1,firstLast.first],['f7',7,8,firstLast.last]].map(([tag,p,rt,range])=>
     [tag,byDay.flatMap((ps,d)=>ps.includes(p)?[d]:[]),rt,range]);
 }
+export function ineligibleSplitSubjects(bans){
+  const hours=new Map();
+  for(const {grade,cls,subject,teacher,hours:n} of bans){
+    const group=JSON.stringify([subject,grade,cls,teacher]);
+    hours.set(group,(hours.get(group)??0)+n);
+  }
+  return new Set([...hours].filter(([,n])=>n!==3).map(([group])=>JSON.parse(group)[0]));
+}
 export function parameterDefaults(model,calendar=DEFAULT_CALENDAR){
   const friday=hasCell(calendar,4,1)?[[4,1]]:[];
   const career=[...new Set(model.bans.filter(r=>r.grade==='3'&&r.subject.includes('진로')).map(r=>r.subject))];
