@@ -1,13 +1,12 @@
-const DAYS=['월','화','수','목','금'];
-const PBD=[[2,3,4,5,6,7],[1,2,3,4,5,6,7],[1,2,3,4],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7]];
-const RT={'1':[0,1,2,3,4,6,7,8],'2':[0,1,2,3,4,6,7,8],'3':[0,1,2,3,5,6,7,8]};
+import {DAYS,RT,calendarDays,realPeriods} from '../course-allocation/shared/timetable-rules.js';
+
 const labels=['1교시','2교시','3교시','4교시(1·2학년)','4교시(3학년)','5교시','6교시','7교시'];
 
 export function teacherRows(teacher,result){
-  const cells=new Map();
+  const real=calendarDays(result.options?.calendar).map(realPeriods),cells=new Map();
   for(const r of result.BAN_PLACE??[])if(r.t===teacher)cells.set(`${r.d},${RT[r.g][r.p]}`,`${r.cls} ${r.sub}`);
   for(const r of result.SEC_PLACE??[])if(r.t===teacher)cells.set(`${r.d},${RT[r.g][r.p]}`,`${r.g}${r.block} ${r.sub}`);
-  return [['시간',...DAYS],...labels.map((label,i)=>[label,...DAYS.map((_,d)=>cells.get(`${d},${i+1}`)??'')])];
+  return [['시간',...DAYS],...labels.map((label,i)=>[label,...DAYS.map((_,d)=>real[d].includes(i+1)?cells.get(`${d},${i+1}`)??'':'')])];
 }
 
 // Python's summary uses str(dict), while the other structured rows use JSON.
@@ -18,10 +17,10 @@ const pythonRepr=s=>{
 const pythonDict=o=>'{'+Object.entries(o).map(([k,v])=>`${pythonRepr(k)}: ${v}`).join(', ')+'}';
 const summaryJSON=v=>Array.isArray(v)?'['+v.map(summaryJSON).join(', ')+']':v&&typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>JSON.stringify(k)+': '+summaryJSON(x)).join(', ')+'}':JSON.stringify(v);
 export function workbookData(model,result){
-  const teachers=[];
+  const periods=calendarDays(result.options?.calendar),teachers=[];
   for(const t of model.teachers)teachers.push([t],...teacherRows(t,result),[]);
   const grid=[['2·3학년 이동수업 블록 배치표 — 한 칸에 2학년·3학년 블록이 함께 열릴 수 있음 (하위분반 3C1/3C2 등은 기본 블록 3C로 표시)'],[],['교시',...DAYS]];
-  for(let p=1;p<=7;p++)grid.push([String(p),...DAYS.map((_,d)=>PBD[d].includes(p)?['1','2','3'].map(g=>[...new Set((result.blockSlots??[]).filter(r=>r.d===d&&r.p===p&&r.g===g).map(r=>r.block))].sort().join(' ')).filter(Boolean).join('\n'):'')]);
+  for(let p=1;p<=7;p++)grid.push([String(p),...DAYS.map((_,d)=>periods[d].includes(p)?['1','2','3'].map(g=>[...new Set((result.blockSlots??[]).filter(r=>r.d===d&&r.p===p&&r.g===g).map(r=>r.block))].sort().join(' ')).filter(Boolean).join('\n'):'')]);
   const detail=[['학년','블록','요일','교시','분반','과목','담당교사']];
   const fields=['g','block','d','p','div','sub'];
   const compare=(a,b)=>{for(const k of fields){if(a[k]<b[k])return -1;if(a[k]>b[k])return 1;}return 0;};

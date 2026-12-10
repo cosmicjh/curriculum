@@ -62,6 +62,25 @@ def cases():
     }
 
 
+    m=copy.deepcopy(base)
+    m.update(teachers=['가상부장','가상강사','가상교사'], gangsa=['가상부장','가상강사'], buja=['가상부장'], classes={'3':1})
+    m['blocks']=[dict(m['blocks'][0], grade='3', block='3A', div='3A1', teacher='가상부장')]
+    def ban(subject,teacher,hours):
+        return dict(grade='3',cls='1',subject=subject,teacher=teacher,hours=hours,art=False)
+    m['bans']=[ban('자율','가상부장',1),ban('지정','가상부장',2),ban('실습','가상강사',3),ban('수업','가상강사',15)]
+    m['bans'] += [ban(f'과목{i}','가상교사',1) for i in range(10)]
+    calendar=[list(cell) for cell in sorted([*CELLS,(0,1),(2,5)])]
+    yield 'rule-params', m, {
+        'calendar':calendar,
+        'leadExclusion':{'cells':[[0,1],[4,1]],'exceptSubjects':['자율']},
+        'firstLastDays':{'first':[1,1],'last':[1,2]}, 'dailyMin':1, 'dailyMax':[3,3,2,3,3],
+        'splitSubjects':['실습'],
+        'fixedPlacements':[{'grade':'3','subject':'자율','cells':[[0,1]]},{'grade':'3','subject':'지정','cells':[[0,2],[2,5]]}],
+        'teacherAvailability':{'가상부장':[[0,1],[0,2],[1,7],[2,5],[4,1]]},
+        'weights':{'over4':2,'firstlast':4,'lunch':3,'run3':1},
+    }
+
+
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
     target.mkdir(parents=True,exist_ok=True)
@@ -71,20 +90,20 @@ def export(raw, overrides, target, name, previous=None):
     result=None
     for stage in ('0','1','2','2.5'):
         v=engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],
-                       daily_min=stage!='0',rules=o.get('rules'))
+                       daily_min=stage!='0',options=o)
         cm,slot,blocks,sb,y,bu,place,total,placed=v
         pen=None
         if stage in ('0','1'):
             if stage=='1' and previous is not None:
-                hint,stats=hints.from_result(m,previous,slot,y,bu);hints.apply(cm,slot,y,bu,hint)
+                hint,stats=hints.from_result(m,previous,slot,y,bu,o);hints.apply(cm,slot,y,bu,hint)
                 write('warm-start.json',previous);write('warm-stats.json',stats)
             cm.Maximize(placed)
         else:
             cm.Add(placed==best_placed);hints.apply(cm,slot,y,bu,strict)
             teachers=[t for t in m['teachers'] if t not in m['gangsa']]
-            bounds=[score_bounds(o['weights'],m['teacherTotal'].get(t,0)) for t in teachers]
+            bounds=[score_bounds(o['weights'],m['teacherTotal'].get(t,0),o) for t in teachers]
             occ=engine.teacher_occupancy(cm,slot,blocks,sb,y,bu,place,m['teachers'])
-            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'],rules=o.get('rules'))
+            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'],options=o)
             mx=cm.NewIntVar(min([b[0] for b in bounds] or [0]),max([b[1] for b in bounds] or [0]),'maxpen')
             for p in pen.values():cm.Add(mx>=p)
             if stage=='2':cm.Minimize(mx)
@@ -114,6 +133,62 @@ def export(raw, overrides, target, name, previous=None):
     variants.append(broken)
     write('checker.json',[dict(result=r,expected=checker.check(m,r,o)) for r in variants])
     write('stages.json',dict(bestPlaced=best_placed,bestMax=0))
+    if name == 'rule-params':
+        write_rule_params_cases(m, o, result, write)
+        disabled = dict(o, rules={**o.get('rules', {}), 'teacherAvailability':False})
+        cm,*_,placed = engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],options=disabled)
+        cm.Maximize(placed)
+        path=target/'availability-off.bin';assert cm.export_to_file(str(path))
+        write('availability-off.json', MessageToDict(cp_model_pb2.CpModelProto.FromString(path.read_bytes())))
+        path.unlink()
+
+
+def write_rule_params_cases(m, options, result, write):
+    normal = [r for r in result['BAN_PLACE'] if r['t'] == '가상교사']
+    daily = [sum(r['d'] == d for r in normal) for d in range(5)]
+    home = next(r for r in result['BAN_PLACE'] if r['sub'] == '지정')
+    moving = next(r for r in result['SEC_PLACE'])
+    lead = options['leadExclusion']
+    fixed = options['fixedPlacements']
+    allowed = options['teacherAvailability']['가상부장']
+    cases = [
+        (dict(leadExclusion=dict(lead,cells=[*lead['cells'],[home['d'],home['p']]])), '부장 제외 칸'),
+        (dict(firstLastDays=dict(first=[2,5],last=[0,5])), '일반교사 1·7교시 일수'),
+        (dict(dailyMin=min(daily)+1), '일반교사 요일별 시수'),
+        (dict(dailyMax=[n-1 if d==0 else n for d,n in enumerate(daily)]), '일반교사 요일별 시수'),
+        (dict(splitSubjects=['과목0']), '지정 과목 2+1 연강'),
+        (dict(fixedPlacements=[fixed[0],dict(fixed[1],cells=[[d,p] for d,p in fixed[1]['cells'] if (d,p)!=(home['d'],home['p'])])]), '고정 배치'),
+        *[(dict(teacherAvailability={'가상부장':[[d,p] for d,p in allowed if (d,p)!=(r['d'],r['p'])]}), '교사별 배치 가능 칸')
+          for r in (home,moving)],
+    ]
+    checks = []
+    for overrides, error in cases:
+        o = dict(options, **overrides)
+        row = copy.deepcopy(result)
+        row['scores'] = checker.check(m,row,o)['scores']
+        expected = checker.check(m,row,o)
+        assert expected['errors'] == [error], expected
+        checks.append(dict(options=overrides,result=row,expected=expected))
+    write('rule-checks.json',checks)
+
+    bad_options = [
+        {'calendar':[]}, {'calendar':[[0,1],[0,1]]}, {'calendar':[[5,1]]}, {'calendar':[[0,8]]}, {'calendar':None},
+        {'calendar':options['calendar'][:-1], 'leadExclusion':{'cells':[], 'exceptSubjects':[]}},
+        {'leadExclusion':{'cells':[[2,7]],'exceptSubjects':[]}}, {'leadExclusion':{'cells':[],'exceptSubjects':['없는 과목']}},
+        {'firstLastDays':{'first':[3,2],'last':[0,5]}}, {'firstLastDays':{'first':[0,6],'last':[0,5]}},
+        {'dailyMin':-1}, {'dailyMin':True}, {'dailyMax':[8]*5}, {'dailyMax':[1]*4},
+        {'splitSubjects':['없는 과목']}, {'splitSubjects':['선택']}, {'blockTimeBan':{'3A':[[2,7]]}},
+        {'fixedPlacements':[dict(fixed[0],grade='2')]}, {'fixedPlacements':[dict(fixed[0],subject='없는 과목')]},
+        {'fixedPlacements':[dict(fixed[0],cells=[[2,7]])]}, {'fixedPlacements':[dict(fixed[0],cells=[])]},
+        {'teacherAvailability':{'없는 교사':[[0,1]]}}, {'teacherAvailability':{'가상부장':[]}},
+        {'teacherAvailability':{'가상부장':[[2,7]]}},
+    ]
+    validation = []
+    for overrides in bad_options:
+        _,_,errors = validate(m,dict(options, **overrides))
+        assert errors, overrides
+        validation.append(dict(options=overrides,errors=errors))
+    write('validation.json',validation)
 
 
 def checker_rule_cases():
@@ -266,7 +341,7 @@ def checker_rule_cases():
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--out',default='modules/allocation/tests/fixtures/timetable-cpsat');parser.add_argument('--model');parser.add_argument('--warm-start');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--out',default='modules/allocation/tests/fixtures/timetable-cpsat');parser.add_argument('--model');parser.add_argument('--warm-start');parser.add_argument('--case',choices=[name for name,_,_ in cases()]);args=parser.parse_args()
     root=Path(args.out)
     if args.model:
         cache=Path('.cache/timetable-verify').resolve()
@@ -274,6 +349,9 @@ if __name__=='__main__':
             parser.error('--model 출력은 --out .cache/timetable-verify/... 에만 저장할 수 있습니다')
         raw=json.loads(Path(args.model).read_text(encoding='utf-8-sig'));prior=json.loads(Path(args.warm_start).read_text(encoding='utf-8-sig')) if args.warm_start else None
         export(raw,{},root,'external',prior)
+    elif args.case:
+        name,m,o=next(case for case in cases() if case[0]==args.case)
+        export(m,o,root/name,name)
     else:
         for name,m,o in cases():export(m,o,root/name,name)
         # Explicit previous-result mapping, including an ignored rowId.

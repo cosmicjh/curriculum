@@ -3,10 +3,8 @@ from ortools.sat.python import cp_model
 from .validation import score_bounds
 from . import hints
 
-PBD={0:[2,3,4,5,6,7],1:[1,2,3,4,5,6,7],2:[1,2,3,4],3:[1,2,3,4,5,6,7],4:[1,2,3,4,5,6,7]}
-RT={'1':{1:1,2:2,3:3,4:4,5:6,6:7,7:8},'2':{1:1,2:2,3:3,4:4,5:6,6:7,7:8},'3':{1:1,2:2,3:3,4:5,5:6,6:7,7:8}}
-DAYS=['월','화','수','목','금']
-def cf(): return [(d,p) for d in range(5) for p in PBD[d]]
+from .calendar import RT, DAILY_MAX, FIRST_LAST, calendar_cells, periods_by_day, real_periods, first_last_periods, parameter_defaults
+
 
 def _chains(length, join_lunch):
     adjacent = {(1,2),(2,3),(3,4),(3,5),(4,6),(5,6),(6,7),(7,8)}
@@ -27,8 +25,17 @@ def _chains(length, join_lunch):
     return result
 
 
-def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, daily_min=True, *, rules=None):
-    rules = rules or {}
+def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, daily_min=True, *, rules=None, options=None):
+    options = options or {}
+    rules = options.get('rules', {}) if rules is None else rules
+    cells = calendar_cells(options)
+    by_day = periods_by_day(cells)
+    real_by_day = {d:real_periods(ps) for d,ps in by_day.items()}
+    defaults = parameter_defaults(m, cells)
+    lead = options.get('leadExclusion', defaults['leadExclusion'])
+    fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
+    split = options.get('splitSubjects')
+    available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()} if rules.get('teacherAvailability', True) else {}
     pa=set(pair_allow or []); gd_lim=gangsa_days or {}
     block_time_ban = (block_time_ban or {}) if rules.get('blockTimeBan', True) else {}
     dependents = (dependents or []) if rules.get('dependents', True) else []
@@ -47,11 +54,11 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     for (g,bc),info in blocks.items():
         sv=[]
         for si in range(info['len']):
-            v={(d,p):cm.NewBoolVar(f's{g}{bc}{si}_{d}_{p}') for (d,p) in cf()}
+            v={(d,p):cm.NewBoolVar(f's{g}{bc}{si}_{d}_{p}') for (d,p) in cells}
             cm.Add(sum(v.values())==1); slot[(g,bc,si)]=v; sv.append(v)
         # 같은 블록의 슬롯들은 서로 다른 요일에 (한 블록=하루 1칸; 같은 반을 하루 두 번 금지)
         for d in range(5):
-            day_vars=[sv[si][(d,p)] for si in range(info['len']) for p in PBD[d]]
+            day_vars=[sv[si][(d,p)] for si in range(info['len']) for p in by_day[d]]
             if len(day_vars)>1: cm.Add(sum(day_vars)<=1)
         # 블록 배치 금지 칸 (예: 3C·3G를 금요일 6·7교시 금지)
         for (bd,bp) in block_time_ban.get(bc, []):
@@ -84,6 +91,8 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
                 for (d,p),sv in slot[(g,bc,si)].items():
                     pl=cm.NewBoolVar(f'pb{idx}_{si}_{d}_{p}')
                     cm.AddMultiplicationEquality(pl,[y[(idx,si)],sv])
+                    if t in available and (d,p) not in available[t]:
+                        cm.Add(pl==0)
                     place[(t,d,RT[g][p])].append(pl)
                     subj_place[(g,sub,d,p)].append(pl)   # 학년·과목·칸별 배치 지표(종속과목 제약용)
     # ── 종속 과목(dependents): 주과목은 follows 과목군과 같은 시간에 겹치면 안 됨 ──
@@ -96,7 +105,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
         all_subs=[main_sub]+follows
         grades_involved=set(g for (g,bc) in blocks for (idx,div,sub,t,h) in secs_b[(g,bc)] if sub in all_subs)
         for g in grades_involved:
-            for (d,p) in cf():
+            for (d,p) in cells:
                 main_vs=subj_place.get((g,main_sub,d,p))
                 follow_vs=[v for sub in follows for v in subj_place.get((g,sub,d,p),[])]
                 if not main_vs or not follow_vs: continue
@@ -107,10 +116,10 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     for i,l in enumerate(m['bans']):
         g=l['grade']; units=[]
         for h in range(l['hours']):
-            v={(d,p):cm.NewBoolVar(f'u{i}_{h}_{d}_{p}') for (d,p) in cf()}
+            v={(d,p):cm.NewBoolVar(f'u{i}_{h}_{d}_{p}') for (d,p) in cells}
             placed=cm.NewBoolVar(f'pp{i}_{h}')
             cm.Add(sum(v.values())==placed); units.append({'cells':v,'placed':placed})
-        ban_unit[i]={'units':units,'g':g,'cls':l['cls'],'sub':l['subject'],'t':l['teacher'],'art':bool(l.get('art'))}
+        ban_unit[i]={'units':units,'g':g,'cls':l['cls'],'sub':l['subject'],'t':l['teacher'],'art':bool(l.get('art')) if split is None else l['subject'] in split}
     occ=defaultdict(list)
     for k,vs in place.items(): occ[k].extend(vs)
     for i,bu in ban_unit.items():
@@ -128,21 +137,29 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
         for si in range(info['len']):
             for (d,p),var in slot[(g,bc,si)].items(): block_at[(g,d,p)].append(var)
     for (g,cls),units in cls_units.items():
-        for (d,p) in cf():
+        for (d,p) in cells:
             ban_here=[u['cells'][(d,p)] for u in units if (d,p) in u['cells']]
             blk_here=block_at.get((g,d,p),[])
             terms=ban_here+blk_here
             if terms: cm.Add(sum(terms)==1)
-    # 부장 금요일 1교시 금지 — 반수업에만 적용(블록 제외). 단 진로는 금1 고정 대상이라 제외.
-    for i,bu in ban_unit.items():
-        if rules.get('leadFridayFirst', True) and bu['t'] in buja and '진로' not in bu['sub']:
+    if rules.get('leadFridayFirst', True):
+        for bu in ban_unit.values():
+            if bu['t'] in buja and bu['sub'] not in lead['exceptSubjects']:
+                for u in bu['units']:
+                    for d,p in lead['cells']:
+                        cm.Add(u['cells'][d,p]==0)
+    if rules.get('careerFridayFirst', True):
+        for bu in ban_unit.values():
+            for row in fixed:
+                if bu['g'] == row['grade'] and bu['sub'] == row['subject']:
+                    for u in bu['units']:
+                        cm.Add(sum(u['cells'][d,p] for d,p in row['cells'])==1)
+    for bu in ban_unit.values():
+        if bu['t'] in available:
             for u in bu['units']:
-                if (4,1) in u['cells']: cm.Add(u['cells'][(4,1)]==0)
-    # 3학년 진로를 금요일(d=4) 1교시(p=1)에 고정 → 3학년 블록이 금요일 1교시를 비워 학급 빈칸 없음과 양립
-    for i,bu in ban_unit.items():
-        if rules.get('careerFridayFirst', True) and bu['g']=='3' and '진로' in bu['sub']:
-            for u in bu['units']:
-                if (4,1) in u['cells']: cm.Add(u['cells'][(4,1)]==1)
+                for cell, var in u['cells'].items():
+                    if cell not in available[bu['t']]:
+                        cm.Add(var==0)
     grp=defaultdict(list)
     art_grp=defaultdict(list)   # 미술(연강) 그룹은 별도 처리
     for i,bu in ban_unit.items():
@@ -156,7 +173,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
             dv=[]
             for i in idxs:
                 for u in ban_unit[i]['units']:
-                    for p in PBD[d]: dv.append((p,u['cells'][(d,p)]))
+                    for p in by_day[d]: dv.append((p,u['cells'][(d,p)]))
             if not allow: cm.Add(sum(v for _,v in dv)<=1)
             else:
                 cm.Add(sum(v for _,v in dv)<=2)
@@ -166,7 +183,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     # ── 미술 연강: 같은 학급 미술 3시간 = 2시간 연속(같은 날 인접 2교시) + 1시간 따로(다른 날) ──
     # 연강 인접쌍(교시 기준, 점심 안 끼움): 위에서 계산한 패턴
     def art_pairs(d):
-        ps=PBD[d]
+        ps=by_day[d]
         return [(ps[k],ps[k+1]) for k in range(len(ps)-1) if ps[k+1]-ps[k]==1 and not (ps[k]==4 and ps[k+1]==5)]
     for gkey,idxs in art_grp.items():
         g,cls,sub,t=gkey
@@ -174,7 +191,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
         units=[u for i in idxs for u in ban_unit[i]['units']]
         # (1) 하루 최대 2시간 (3시간을 한 날에 몰지 않음)
         for d in range(5):
-            day_cells=[u['cells'][(d,p)] for u in units for p in PBD[d]]
+            day_cells=[u['cells'][(d,p)] for u in units for p in by_day[d]]
             cm.Add(sum(day_cells)<=2)
         # (2) 연강쌍 변수: 각 (요일,인접교시쌍)에 '미술 2칸 연속' 여부. 정확히 1개 존재.
         pair_vars=[]
@@ -195,7 +212,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
         #       "연강 발생 날 = 2시간" 과 "단독은 다른 날"을 보장하기 위해:
         #       연강쌍 pr=1인 날 d*에서, 그 날 미술 합==2 (단독이 같은 날 끼지 않게)
         for (d,p1,p2,pr) in pair_vars:
-            day_cells=[u['cells'][(d,p)] for u in units for p in PBD[d]]
+            day_cells=[u['cells'][(d,p)] for u in units for p in by_day[d]]
             cm.Add(sum(day_cells)==2).OnlyEnforceIf(pr)   # 연강 날은 딱 2시간
     for t,N in gd_lim.items():
         if t not in gangsa: continue
@@ -205,7 +222,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
             for i,bu in ban_unit.items():
                 if bu['t']==t:
                     for u in bu['units']:
-                        for p in PBD[d]: tv.append(u['cells'][(d,p)])
+                        for p in by_day[d]: tv.append(u['cells'][(d,p)])
             for kk,vs in place.items():
                 if kk[0]==t and kk[1]==d: tv.extend(vs)
             if tv:
@@ -234,34 +251,33 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
             a=occ_t.get((t,d,4)); b=occ_t.get((t,d,5))
             if a is not None and b is not None:
                 cm.Add(a + b <= 1)
-    RT_BY_DAY={0:[2,3,4,5,6,7,8],1:[1,2,3,4,5,6,7,8],2:[1,2,3,4,5],3:[1,2,3,4,5,6,7,8],4:[1,2,3,4,5,6,7,8]}
     # 학년 무관 실시간 슬롯(표시 4교시 분리 rt4/rt5 포함). 1교시=rt1, 7교시=rt8.
     runs4 = _chains(4, not rules.get('lunchBreak', True)) if rules.get('maxRun3', True) else []
     for t in m['teachers']:
         if t in gangsa: continue   # 강사는 출근일수만 적용, 나머지 제약 전부 면제
-        # 1교시·7교시 각각 수업일 2~3일, 즉 비는 날 1~2일.
-        if rules.get('firstLastDays', True):
-            for tag, days, rt in [('f1', (1,2,3,4), 1), ('f7', (0,1,3,4), 8)]:
+        restricted = t in available
+        # 1교시·7교시별 수업일 수 범위
+        if not restricted and rules.get('firstLastDays', True):
+            for tag, days, rt, (minimum,maximum) in first_last_periods(by_day, options.get('firstLastDays', FIRST_LAST)):
                 free=[]
                 for d in days:
                     occupied=occ_t.get((t,d,rt))
                     f=cm.NewBoolVar(f'{tag}_{t}_{d}')
                     cm.Add(f==1 if occupied is None else f + occupied == 1)
                     free.append(f)
-                cm.Add(sum(free) >= 1); cm.Add(sum(free) <= 2)
+                cm.Add(sum(free) >= len(days)-maximum); cm.Add(sum(free) <= len(days)-minimum)
         # 제약3: 하루 최대 시수 — 월4·화5·수3·목5·금5
-        DAILY_MAX={0:4,1:5,2:3,3:5,4:5}
         if rules.get('dailyMax', True):
             for d in range(5):
-                daily=[occ_t[(t,d,rt)] for rt in RT_BY_DAY[d] if (t,d,rt) in occ_t]
+                daily=[occ_t[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ_t]
                 if daily:
-                    cm.Add(sum(daily) <= DAILY_MAX[d])
-        # 제약3-b: 강사 제외 교사는 매일 수업(주5일), 그리고 매일 2시간 이상 (월2~4 화2~5 수2~3 목2~5 금2~5)
-        if daily_min and rules.get('dailyMin', True):
+                    cm.Add(sum(daily) <= options.get('dailyMax', DAILY_MAX)[d])
+        # 수업 칸이 있는 요일마다 하루 최소 시수 적용
+        if not restricted and daily_min and rules.get('dailyMin', True):
             for d in range(5):
-                daily=[occ_t[(t,d,rt)] for rt in RT_BY_DAY[d] if (t,d,rt) in occ_t]
+                daily=[occ_t[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ_t]
                 if daily:
-                    cm.Add(sum(daily) >= 2)   # 매일 2시간 이상 (0시간=쉬는 날 금지)
+                    cm.Add(sum(daily) >= options.get('dailyMin', 2))
         # 제약4: 교사가 점유한 실시간 4개가 연속이면 금지.
         for d in range(5):
             for ch in runs4:
@@ -298,29 +314,27 @@ def _step_cost(cm, count_terms, tag, weight):
         ges.append(add*gk)
     return weight*sum(ges)
 
-def discomfort_terms(cm, occ, teachers, weights, teacher_hours, *, rules=None):
+def discomfort_terms(cm, occ, teachers, weights, teacher_hours, *, rules=None, options=None):
+    options = options or {}
+    rules = options.get('rules', {}) if rules is None else rules
+    by_day = periods_by_day(calendar_cells(options))
+    real_by_day = {d:real_periods(ps) for d,ps in by_day.items()}
     def w(k): return int(weights.get(k, 1))
     # occ는 실시간(rt) 기준. rt: 1교시=rt1 … 7교시=rt8. rt4=1·2학년 4교시, rt5=3학년 4교시.
-    RT_BY_DAY={0:[2,3,4,5,6,7,8],1:[1,2,3,4,5,6,7,8],2:[1,2,3,4,5],3:[1,2,3,4,5,6,7,8],4:[1,2,3,4,5,6,7,8]}
     runs3 = _chains(3, not (rules or {}).get('lunchBreak', True))
     pen={}
     for t in teachers:
         terms=[]
         # (A) 하루 시수 점수: 각 요일 (그날 수업시수 − 그날 최대허용시수). 최대보다 1시간 적을 때마다 -1점.
         #     예: 수요일(최대3) 2시간=-1, 1시간=-2, 0시간=-3.  (수업이 많을수록 0에 가까움)
-        DAILY_MAX={0:4,1:5,2:3,3:5,4:5}
         for d in range(5):
-            cnt=[occ[(t,d,rt)] for rt in RT_BY_DAY[d] if (t,d,rt) in occ]
+            cnt=[occ[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ]
             n=cm.NewIntVar(0,8,f'n_{t}_{d}'); cm.Add(n==(sum(cnt) if cnt else 0))
-            terms.append(w('over4')*(n - DAILY_MAX[d]))
-        # (B) 1교시(rt1) 있는 날 수 n → (n-2)점. 2일=0, 3일=1 (하드 제약으로 2~3일만 가능, 화수목금 중)
-        first_days=[occ[(t,d,1)] for d in [1,2,3,4] if (t,d,1) in occ]
-        if first_days:
-            terms.append(w('firstlast')*(sum(first_days) - 2))
-        # (C) 7교시(rt8) 있는 날 수 n → (n-2)점. 2일=0, 3일=1 (하드 제약으로 2~3일만 가능, 월화목금 중)
-        last_days=[occ[(t,d,8)] for d in [0,1,3,4] if (t,d,8) in occ]
-        if last_days:
-            terms.append(w('firstlast')*(sum(last_days) - 2))
+            terms.append(w('over4')*(n - options.get('dailyMax', DAILY_MAX)[d]))
+        for _, days, rt, (minimum,_) in first_last_periods(by_day, options.get('firstLastDays', FIRST_LAST)):
+            occupied = [occ[t,d,rt] for d in days if (t,d,rt) in occ]
+            if occupied:
+                terms.append(w('firstlast')*(sum(occupied) - minimum))
         # (D) 점심끼임: 주당 횟수 1=1,2=2,3=4,4=8,5=16. 끼임 = 그 날 점심 직전·직후 모두 수업.
         #     1·2학년 점심: rt4(4교시) 직후 rt6(5교시). 3학년 점심: rt3(3교시) 직후 rt5(4교시).
         lunch_days=[]
@@ -350,7 +364,7 @@ def discomfort_terms(cm, occ, teachers, weights, teacher_hours, *, rules=None):
                     run3_starts.append(r3)
         terms.append(_step_cost(cm, run3_starts, f'run_{t}', w('run3')))
         if terms:
-            lo, hi = score_bounds(weights, teacher_hours.get(t, 0))
+            lo, hi = score_bounds(weights, teacher_hours.get(t, 0), options)
             P=cm.NewIntVar(lo,hi,f'pen_{t}'); cm.Add(P==sum(terms)); pen[t]=P
     return pen
 
@@ -398,7 +412,7 @@ def solve(m, options, limits, progress=None, solver_factory=cp_model.CpSolver, w
             progress(dict(state='실행 중', stage='0', stages=result['stages']))
         cm, slot, blocks, secs_b, y, ban_unit, place, total, placed = build(
             m, options['pairAllowList'], options['gangsaDayCount'], options['blockTimeBan'], options['dependents'],
-            daily_min=False, rules=options.get('rules'))
+            daily_min=False, options=options)
         cm.Maximize(placed)
         s0 = solver_factory()
         s0.parameters.max_time_in_seconds = start_limit
@@ -413,7 +427,7 @@ def solve(m, options, limits, progress=None, solver_factory=cp_model.CpSolver, w
     else:
         initial['reason'] = 'zero_limit'
     teachers = [t for t in m['teachers'] if t not in m['gangsa']]
-    bounds = [score_bounds(options['weights'], m['teacherTotal'].get(t, 0)) for t in teachers]
+    bounds = [score_bounds(options['weights'], m['teacherTotal'].get(t, 0), options) for t in teachers]
     lo = min([b[0] for b in bounds] or [0])
     hi = max([b[1] for b in bounds] or [0])
     for index, name in enumerate(('1', '2', '2.5')):
@@ -424,18 +438,18 @@ def solve(m, options, limits, progress=None, solver_factory=cp_model.CpSolver, w
             progress(dict(state='실행 중', stage=name, stages=result['stages']))
         cm, slot, blocks, secs_b, y, ban_unit, place, total, placed = build(
             m, options['pairAllowList'], options['gangsaDayCount'], options['blockTimeBan'], options['dependents'],
-            rules=options.get('rules'))
+            options=options)
         pen = None
         if index == 0:
             if warm_start is not None:
-                start_hint, result['warmStart'] = hints.from_result(m, warm_start, slot, y, ban_unit)
+                start_hint, result['warmStart'] = hints.from_result(m, warm_start, slot, y, ban_unit, options)
             hints.apply(cm, slot, y, ban_unit, start_hint)
             cm.Maximize(placed)
         else:
             cm.Add(placed == best_placed)
             hints.apply(cm, slot, y, ban_unit, strict_hint)
             occ = teacher_occupancy(cm, slot, blocks, secs_b, y, ban_unit, place, m['teachers'])
-            pen = discomfort_terms(cm, occ, teachers, options['weights'], m['teacherTotal'], rules=options.get('rules'))
+            pen = discomfort_terms(cm, occ, teachers, options['weights'], m['teacherTotal'], options=options)
             maxpen = cm.NewIntVar(lo, hi, 'maxpen')
             for v in pen.values():
                 cm.Add(maxpen >= v)
@@ -481,11 +495,11 @@ def solve(m, options, limits, progress=None, solver_factory=cp_model.CpSolver, w
             occ[key] = cm.NewConstant(1)
         # Candidate keys matter for the notebook's first/last terms.
         for row in m['blocks'] + m['bans']:
-            for d, p in cf():
+            for d, p in calendar_cells(options):
                 key = row['teacher'], d, RT[row['grade']][p]
                 if key not in occ:
                     occ[key] = cm.NewConstant(0)
-        penalties = discomfort_terms(cm, occ, teachers, options['weights'], m['teacherTotal'], rules=options.get('rules'))
+        penalties = discomfort_terms(cm, occ, teachers, options['weights'], m['teacherTotal'], options=options)
         evaluator = cp_model.CpSolver()
         evaluator.Solve(cm)
         result['scores'] = {t: int(evaluator.Value(v)) for t, v in penalties.items()}

@@ -8,8 +8,8 @@ import * as C from '../modules/allocation/shared/domain.js';
 import * as S from '../modules/allocation/shared/state.js';
 import {checkTimetable} from '../modules/allocation/shared/timetable-checker.js';
 import {exportSolverModel} from '../modules/allocation/shared/timetable-model.js';
-import {workbookData} from '../assets/solver/excel.js';
 import '../scripts/build.mjs';
+const {workbookData}=await import('../dist/solver/excel.js');
 
 const h=await harness({course:true,staticAssets:true});let browser;
 try{
@@ -42,22 +42,81 @@ try{
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await page.locator('#allocation-stats .stat').count(),10);
   assert.equal(await page.locator('#preset').inputValue(),'normal');
+  const defaultWorkers=await page.locator('#workers').inputValue();
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
-  assert.equal(await panels.count(),5);assert.equal(await panels.locator('select[data-policy-rule]').count(),11);
+  assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),12);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
-  assert.deepEqual(await panels.locator('.settings-summary').allTextContents().then(s=>s.slice(0,4)),
-    ['5개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
+  assert.deepEqual(await panels.locator('.settings-summary').allTextContents().then(s=>s.slice(0,5)),
+    ['31칸','5개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
   assert.match(await page.locator('#summary-weights').innerText(),/일별 시수 약함 \(1\)/);
   await roles.focus();await page.keyboard.press('Enter');await page.locator('#buja-search').fill('가상');
   await page.locator('input[name="buja"]').check();
   assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
-  const leadRule=page.getByLabel('부장 금요일 1교시 제외',{exact:true});
+  const leadRule=page.getByLabel('부장 제외 칸',{exact:true});
   assert.equal(await leadRule.inputValue(),'true');await leadRule.selectOption({label:'사용 안 함'});
+  await page.locator('#summary-calendar').click();
+  const calendar=page.locator('#calendar'),leadCells=page.locator('#leadExclusion');
+  assert.equal(await calendar.locator('input').count(),35);
+  await leadCells.getByLabel('부장 제외 칸 수 4교시',{exact:true}).check();
+  await calendar.getByLabel('수업 칸 수 4교시',{exact:true}).uncheck();
+  assert.equal(await page.locator('#summary-calendar').innerText(),'30칸');
+  assert.match(await page.locator('#calendar-status').innerText(),/1칸의 체크를 해제/);
+  assert.equal(await leadCells.getByLabel('부장 제외 칸 수 4교시',{exact:true}).isChecked(),false);
+  assert.equal(await leadCells.getByLabel('부장 제외 칸 수 4교시',{exact:true}).isDisabled(),true);
+  assert.equal(await page.locator('#run').isDisabled(),true);
+  assert.match(await page.locator('#issues').innerText(),/주간 합 31, 30이어야/);
+  await calendar.getByLabel('수업 칸 월 1교시',{exact:true}).check();
+  await page.locator('#summary-work').click();
+  assert.match(await page.locator('[data-settings-panel="work"] > .settings-body > .hint').innerText(),
+    /배치 가능 칸이 적용된 교사는 하루 최소 시수와 1·7교시 일수에서 제외/);
+  await page.getByLabel('1교시 최소',{exact:true}).selectOption('1');
+  await page.getByLabel('수 최대',{exact:true}).selectOption('4');
+  await page.locator('button[data-add="teacher"]').click();
+  await page.locator('[data-teacher-row] select').selectOption('가상강사');
+  assert.match(await page.locator('#issues').innerText(),/배치 가능 칸이 수업 칸 안에 없습니다/);
+  assert.equal(await page.locator('#run').isDisabled(),true);
+  await page.getByRole('button',{name:'교사 배치 가능 칸 삭제'}).click();
+  await page.locator('#summary-placement').click();
+  await page.locator('button[data-add="fixed"]').click();
+  await page.locator('[data-fixed-grade]').selectOption('3');
+  await page.locator('[data-fixed-subject]').selectOption('가상과목');
+  assert.equal(await page.locator('[data-fixed]').getByLabel('고정 배치 칸 수 4교시').isDisabled(),true);
+  assert.match(await page.locator('#issues').innerText(),/고정 배치 칸이 수업 칸 안에 없습니다/);
+  await page.getByRole('button',{name:'고정 배치 삭제'}).click();
+  const split=page.getByLabel('가상과목 (주 3시간 요건 미충족)',{exact:true});
+  await split.check();
+  assert.match(await page.locator('#issues').innerText(),/학급·교사별 반수업은 주 3시간이어야/);
+  assert.equal(await page.locator('#run').isDisabled(),true);
+  await split.uncheck();
+  const chosenCells=await calendar.locator('input:checked').evaluateAll(inputs=>inputs.map(el=>el.value.split(',').map(Number)));
+  await page.locator('#settings').setInputFiles({name:'settings.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify({_type:'고교학점제_설정',_version:1,timetable:{dailyMin:1,teacherAvailability:{가상강사:chosenCells},fixedPlacements:[{grade:'3',subject:'가상과목',cells:chosenCells}]}}))});
+  await page.waitForFunction(()=>document.getElementById('message').textContent==='설정을 불러왔습니다.');
+  assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
+  assert.match(await page.locator('#summary-work').innerText(),/세부값 변경/);
+  const teacherRows=page.locator('[data-teacher-row]'),fixedRows=page.locator('[data-fixed]');
+  await page.locator('button[data-add="teacher"]').click();
+  await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).check();
+  await page.locator('button[data-add="fixed"]').click();
+  await fixedRows.last().locator('[data-fixed-grade]').selectOption('3');
+  await fixedRows.last().getByLabel('고정 배치 칸 목 2교시',{exact:true}).check();
   await page.locator('#advanced summary').click();
   for(const [id,value] of Object.entries({limit1:'20',limit2:'0',limit3:'0',workers:'1'}))await page.locator('#'+id).fill(value);
+  for(const [id,bad,good,error] of [
+    ['startLimit','-1','0',/0단계 제한 시간/],
+    ['limit2','-1','0',/단계 제한 시간/],
+    ['workers','0','1',/워커 수/],
+  ]){
+    const input=page.locator('#'+id);
+    await input.fill(bad);
+    assert.match(await page.locator('#issues').innerText(),error);
+    assert.equal(await page.locator('#run').isDisabled(),true);
+    await input.fill(good);
+    assert.equal(await page.locator('#run').isEnabled(),true);
+  }
   assert.equal(await page.locator('#run').evaluate(run=>{
     run.click();
-    return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#settings,#block-add')].every(control=>control.disabled);
+    return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,#settings,#block-add')].every(control=>control.disabled);
   }),true);
   await page.waitForFunction(()=>document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
   await page.waitForFunction(()=>document.getElementById('storage-status').textContent.includes('저장했습니다'));
@@ -66,6 +125,12 @@ try{
   assert.equal(result.status,'SUCCESS');assert.equal(result.stages[1].status,'OPTIMAL');assert.equal(checkTimetable(model,result,result.options).ok,true);assert.equal(result.BAN_PLACE.length,31);
   assert.equal(result.options.rules.leadFridayFirst,false);assert(result.BAN_PLACE.some(row=>row.d===4&&row.p===1));
   assert.deepEqual(checkTimetable(model,result,{...result.options,rules:{leadFridayFirst:true}}).errors,['부장 금1']);
+  assert(result.BAN_PLACE.some(row=>row.d===0&&row.p===1));
+  assert(!result.BAN_PLACE.some(row=>row.d===2&&row.p===4));
+  assert.equal(result.options.firstLastDays.first[0],1);
+  assert.equal(result.options.dailyMax[2],4);
+  assert.equal(result.options.fixedPlacements.length,1);
+  assert.deepEqual(Object.keys(result.options.teacherAvailability),['가상강사']);
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
   const workbook=await page.evaluate(bytes=>{const wb=XLSX.read(new Uint8Array(bytes),{type:'array',cellStyles:true});return {names:wb.SheetNames,data:wb.SheetNames.map(name=>({rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}),widths:wb.Sheets[name]['!cols'].map(c=>c.wch)}))};},bytes);
@@ -78,12 +143,33 @@ try{
   await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
   await resizeViewport(page,{width:390,height:844});
   for(const summary of await panels.locator('summary').all())if(await summary.evaluate(el=>!el.parentElement.open))await summary.click();
+  assert.equal(await teacherRows.count(),2);
+  assert.equal(await fixedRows.count(),2);
+  assert(await teacherRows.last().isVisible());
+  assert(await fixedRows.last().isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
+  for(const [id,value] of Object.entries({startLimit:'',limit3:'-1',workers:'0'}))await page.locator('#'+id).fill(value);
+  assert.equal(await page.locator('#run').isDisabled(),true);
   await page.reload();await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#warm-run').inputValue(),'saved');assert.match(await page.locator('#warm-summary').innerText(),/100%/);assert(await page.locator('#login').isHidden());
-  assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),'1');
-  assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
-  assert.match(await page.locator('#draft-status').innerText(),/복원/);
+  assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),defaultWorkers);
+  assert.equal(await page.locator('#startLimit').inputValue(),'0');assert.equal(await page.locator('#limit3').inputValue(),'120');
+  assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명 · 1개 꺼짐 · 세부값 변경');
+  assert.equal(await calendar.getByLabel('수업 칸 월 1교시',{exact:true}).isChecked(),true);
+  assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
+  assert.match(await page.locator('#draft-status').innerText(),/복원.*고급 입력은 기본값/);
+  const outsideLeadCell=leadCells.getByLabel('부장 제외 칸 수 4교시',{exact:true});
+  assert.equal(await outsideLeadCell.isDisabled(),true);
+  assert.equal(await outsideLeadCell.isChecked(),false);
+  assert.equal(await teacherRows.count(),2);
+  assert.equal(await teacherRows.first().locator('select').inputValue(),'가상강사');
+  assert.equal(await teacherRows.last().locator('select').inputValue(),'');
+  assert.equal(await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).isChecked(),true);
+  assert.equal(await fixedRows.count(),2);
+  assert.equal(await fixedRows.first().locator('[data-fixed-subject]').inputValue(),'가상과목');
+  assert.equal(await fixedRows.last().locator('[data-fixed-grade]').inputValue(),'3');
+  assert.equal(await fixedRows.last().locator('[data-fixed-subject]').inputValue(),'');
+  assert.equal(await fixedRows.last().getByLabel('고정 배치 칸 목 2교시',{exact:true}).isChecked(),true);
   // Exercise the shipped fallback and pthread assets, even on Edge with JSPI.
   await page.route('**/solver/worker.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:'WebAssembly.promising=undefined;\n'+await response.text()});});
   await page.locator('#advanced summary').click();

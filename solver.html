@@ -17,6 +17,7 @@
 <section class="step-panel" aria-labelledby="settings-title">
   <h2 id="settings-title"><span class="step-number">2</span>설정</h2>
   <div id="settings-panels"></div>
+  <template id="settings-calendar"><div id="calendar"></div><p id="calendar-status" class="hint" role="status"></p></template>
   <template id="settings-roles">
     <fieldset><legend>부장</legend>
       <label class="search-field">교사 이름 검색<input id="buja-search" type="search" placeholder="이름 검색" autocomplete="off"></label>
@@ -26,14 +27,22 @@
     <fieldset><legend>강사</legend><div id="gangsa" class="teacher-grid" aria-label="강사 지정"></div>
       <p class="hint">주당 출근 일수는 상한입니다.</p><div id="gangsa-days"></div>
     </fieldset>
+    <div data-rule-list="teacherAvailability"></div>
   </template>
-  <template id="settings-work"><p class="hint">강사는 이 규칙에서 제외합니다.</p></template>
+  <template id="settings-work"><p class="hint">강사는 근무 규칙에서, 배치 가능 칸이 적용된 교사는 하루 최소 시수와 1·7교시 일수에서 제외합니다.</p></template>
   <template id="settings-weights"><div class="weight-grid">
     <label>일별 시수<select id="over4" aria-describedby="over4-help"></select><span id="over4-help" class="hint">요일별 상한보다 적게 배치될수록 점수가 낮아집니다.</span></label>
     <label>3연강<select id="run3" aria-describedby="run3-help"></select><span id="run3-help" class="hint">주당 1·2·3·4·5회에 1·2·4·8·16점입니다.</span></label>
     <label>점심 끼임<select id="lunch" aria-describedby="lunch-help"></select><span id="lunch-help" class="hint">해당 날 수 1·2·3·4·5일에 1·2·4·8·16점입니다.</span></label>
-    <label>1·7교시<select id="firstlast" aria-describedby="firstlast-help"></select><span id="firstlast-help" class="hint">화~금 1교시·월화목금 7교시 수업 일수에서 각각 2를 뺀 값입니다.</span></label>
+    <label>1·7교시<select id="firstlast" aria-describedby="firstlast-help"></select><span id="firstlast-help" class="hint">1·7교시 수업 일수에서 각각 설정한 최소 일수를 뺍니다.</span></label>
   </div></template>
+  <template id="settings-leadFridayFirst"><div id="leadExclusion"></div><fieldset><legend>예외 반수업 과목</legend><div id="exceptSubjects" class="follow-grid"></div></fieldset></template>
+  <template id="settings-teacherAvailability"><div id="teacherAvailability" class="editable-list"></div><button type="button" data-add="teacher">+ 교사 추가</button></template>
+  <template id="settings-firstLastDays"><div id="firstLastDays" class="setting-numbers"></div></template>
+  <template id="settings-dailyMin"><div id="dailyMin" class="setting-numbers"></div></template>
+  <template id="settings-dailyMax"><div id="dailyMax" class="setting-numbers"></div></template>
+  <template id="settings-artSplit"><fieldset><legend>2+1 반수업 과목</legend><div id="splitSubjects" class="follow-grid"></div></fieldset></template>
+  <template id="settings-careerFridayFirst"><div id="fixedPlacements" class="editable-list"></div><button type="button" data-add="fixed">+ 고정 배치 추가</button></template>
   <template id="settings-subjectOncePerDay"><fieldset><legend>하루 2회 허용 과목</legend><div id="pairAllowList" class="editable-list"></div><button type="button" data-add="pair">+ 과목 추가</button></fieldset></template>
   <template id="settings-dependents"><div id="dependents" class="editable-list"></div><button type="button" data-add="dependent">+ 종속 과목 추가</button></template>
   <template id="settings-blockTimeBan"><div id="blockTimeBan" class="editable-list"></div><button id="block-add" type="button" data-add="block">+ 블록 추가</button></template>

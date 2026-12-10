@@ -2,11 +2,13 @@ import json
 import openpyxl
 from collections import defaultdict
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
-from .calendar import PBD, RT, DAYS
+from .calendar import RT, DAYS, calendar_cells, periods_by_day, real_periods
 
 
 def write_excel(model, result, path):
     MODEL = model
+    periods = periods_by_day(calendar_cells(result['options']))
+    real = {d:real_periods(ps) for d,ps in periods.items()}
     SEC_PLACE, BAN_PLACE, UNPLACED = (result.get(k, []) for k in ('SEC_PLACE','BAN_PLACE','UNPLACED'))
     PAIR_ALLOW = result['options']['pairAllowList']
     GANGSA_DAYS = result['options']['gangsaDayCount']
@@ -39,7 +41,7 @@ def write_excel(model, result, path):
         for rt in RT_SLOTS:
             ws.cell(row,1,rt_label(rt)).font=Font(bold=True)
             for di in range(5):
-                c=ws.cell(row,2+di,by_t[t].get((di,rt),"")); c.border=bd; c.alignment=ctr
+                c=ws.cell(row,2+di,by_t[t].get((di,rt),"") if rt in real[di] else ""); c.border=bd; c.alignment=ctr
             row+=1
         row+=1
     for col,wd in [('A',14),('B',18),('C',18),('D',18),('E',18),('F',18)]: ws.column_dimensions[col].width=wd
@@ -61,7 +63,7 @@ def write_excel(model, result, path):
         ws2.cell(r0,1,f"{p}").font=Font(bold=True); ws2.cell(r0,1).alignment=ctr
         for di in range(5):
             cell=ws2.cell(r0,2+di); cell.border=bd; cell.alignment=ctr
-            if p not in PBD[di]:
+            if p not in periods[di]:
                 cell.fill=GRAY; cell.value=""
             else:
                 g=grid.get((di,p),{'2':set(),'3':set()})

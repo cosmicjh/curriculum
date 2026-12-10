@@ -57,7 +57,7 @@ export function exportSolverModel(state, {exportedAt} = {}) {
   for(const cfg of state.school.grades)for(let cls=1;cls<=cfg.classCount;cls++){
     const grade=String(cfg.grade), total=sum(bans.filter(r=>r.grade===grade&&r.cls===String(cls)).map(r=>r.hours))+
       sum([...lengths].filter(([block])=>block.startsWith(grade)).map(([,len])=>len));
-    if(total!==31)error(`${grade}-${cls}`,`학급 주간 합 ${total}시간이 31시간과 다릅니다.`);
+    if(total!==31)warnings.push(`${grade}-${cls}: 학급 주간 합 ${total}시간이 31시간과 다릅니다.`);
   }
   if(errors.length)return {model:null,errors:[...new Set(errors)],warnings};
   const assignedTeacherIds=new Set([...bans,...blocks].filter(r=>r.hours>0).map(r=>r.teacherId));

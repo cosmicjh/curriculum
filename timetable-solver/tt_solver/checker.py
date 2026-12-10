@@ -1,6 +1,6 @@
 """Independent result checker: never imports the CP-SAT engine."""
 from collections import Counter, defaultdict
-from .calendar import CELLS, PBD, RT
+from .calendar import RT, calendar_cells, periods_by_day, first_last_periods, parameter_defaults
 
 
 def chains(length, join_lunch=False):
@@ -13,6 +13,20 @@ def chains(length, join_lunch=False):
 def check(model, result, options):
     errors = []
     rules = options.get('rules', {})
+    calendar = calendar_cells(options)
+    by_day = periods_by_day(calendar)
+
+    def valid_cell(d, p):
+        return type(d) in (int, float) and type(p) in (int, float) and (d,p) in calendar
+
+    defaults = parameter_defaults(model, calendar)
+    lead = options.get('leadExclusion', defaults['leadExclusion'])
+    lead_cells = set(map(tuple, lead['cells']))
+    fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
+    split = options.get('splitSubjects')
+    available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()} if rules.get('teacherAvailability', True) else {}
+    maxima = options.get('dailyMax', defaults['dailyMax'])
+    endpoints = first_last_periods(by_day, options.get('firstLastDays', defaults['firstLastDays']))
     join_lunch = not rules.get('lunchBreak', True)
     runs3 = chains(3, join_lunch)
     runs4 = chains(4, join_lunch) if rules.get('maxRun3', True) else []
@@ -29,7 +43,9 @@ def check(model, result, options):
         try:
             g, bc, si, d, p = (r[k] for k in ('g', 'block', 'slot', 'd', 'p'))
             require((g,bc) in lengths and type(si) is int and 0 <= si < lengths.get((g,bc),0), '未知 블록 슬롯')
-            require((d,p) in CELLS, '블록 시간 범위')
+            if not valid_cell(d, p):
+                errors.append('블록 시간 범위')
+                continue
             require((g,bc,si) not in seen_slot, '블록 슬롯 번호 중복')
             seen_slot.add((g,bc,si))
             slot_by[g,bc].append((d,p))
@@ -44,7 +60,6 @@ def check(model, result, options):
     require(all(v == 1 for v in grade_block.values()), '동일 학년 블록 중복')
     occupancy, section_cells, cls_cells = Counter(), Counter(), Counter()
     hours, groups, moving = Counter(), defaultdict(list), set()
-    valid_rows = []
     for kind, key in (('blocks','SEC_PLACE'), ('bans','BAN_PLACE'), ('bans','UNPLACED')):
         for r in result.get(key, []):
             try:
@@ -55,23 +70,28 @@ def check(model, result, options):
                     require(False, '미배치 시수 존재')
                     continue
                 d,p,g,t = r['d'],r['p'],r['g'],r['t']
-                require(type(d) is int and type(p) is int and (d,p) in CELLS, '수업 시간 범위')
+                if not valid_cell(d, p):
+                    errors.append('수업 시간 범위')
+                    continue
                 rt = RT[g][p]
+                if t in available:
+                    require((d,p) in available[t], '교사별 배치 가능 칸')
                 occupancy[t,d,rt] += 1
                 hours[r['rowId']] += 1
-                valid_rows.append(r)
                 if kind == 'blocks':
                     require((d,p) in slot_by[g,r['block']], '이동수업과 블록 슬롯 불일치')
                     section_cells[g,r['block'],r['div'],r['sub'],d,p] += 1
                     moving.add((g,r['sub'],d,p))
                 else:
                     cls_cells[g,r['cls'],d,p] += 1
-                    art = bool(original.get('art')) and rules.get('artSplit', True)
+                    art = rules.get('artSplit', True) and (bool(original.get('art')) if split is None else original['subject'] in split)
                     groups[g,r['cls'],r['sub'],t,art].append((d,p))
-                    if rules.get('leadFridayFirst', True) and t in options.get('buja', model['buja']) and '진로' not in r['sub']:
-                        require((d,p) != (4,1), '부장 금1')
-                    if rules.get('careerFridayFirst', True) and g == '3' and '진로' in r['sub']:
-                        require((d,p) == (4,1), '3학년 진로 금1')
+                    if rules.get('leadFridayFirst', True) and t in options.get('buja', model['buja']) and r['sub'] not in lead['exceptSubjects']:
+                        require((d,p) not in lead_cells, '부장 제외 칸' if 'leadExclusion' in options else '부장 금1')
+                    if rules.get('careerFridayFirst', True):
+                        for row in fixed:
+                            if g == row['grade'] and r['sub'] == row['subject']:
+                                require((d,p) in map(tuple, row['cells']), '고정 배치' if 'fixedPlacements' in options else '3학년 진로 금1')
             except (KeyError, TypeError, ValueError):
                 errors.append('결과 행 형식/rowId 오류')
     require(all(v == 1 for v in occupancy.values()), '교사 실제 시간 중복')
@@ -81,14 +101,14 @@ def check(model, result, options):
     classes = {(r['grade'],r['cls']) for r in model['bans']}
     classes.update((g,str(c)) for g,n in model.get('classes', {}).items() for c in range(1,n+1))
     for g,cls in classes:
-        for d,p in CELLS:
-            require(cls_cells[g,cls,d,p] + grade_block[g,d,p] == 1, '학급 31칸 빈칸/중복')
+        for d,p in calendar:
+            require(cls_cells[g,cls,d,p] + grade_block[g,d,p] == 1, f'학급 {len(calendar)}칸 빈칸/중복')
     gangsa = set(options.get('gangsa', model['gangsa']))
     for (g,cls,sub,t,art), cells in groups.items():
         daily = Counter(d for d,p in cells)
         if art:
-            pairs = sum((d,p+1) in cells for d,p in cells if p != 4 and p+1 in PBD[d])
-            require(max(daily.values(), default=0) <= 2 and pairs == 1, '미술 2+1 연강')
+            pairs = sum((d,p+1) in cells for d,p in cells if p != 4 and p+1 in by_day[d])
+            require(max(daily.values(), default=0) <= 2 and pairs == 1 and (split is None or len(cells) == 3), '지정 과목 2+1 연강' if split is not None else '미술 2+1 연강')
         elif rules.get('subjectOncePerDay', True) and t not in gangsa:
             allow = sub in options.get('pairAllowList', [])
             require(max(daily.values(), default=0) <= (2 if allow else 1), '하루 과목 횟수')
@@ -106,15 +126,19 @@ def check(model, result, options):
             limit = options.get('gangsaDayCount', {}).get(t,5)
             require(len({d for d,rt in actual}) <= limit, '강사 출근일수 상한')
             continue
-        first = sum((d,1) in actual for d in (1,2,3,4))
-        last = sum((d,8) in actual for d in (0,1,3,4))
-        if rules.get('firstLastDays', True):
-            require(2 <= first <= 3 and 2 <= last <= 3, '일반교사 1·7교시 일수')
-        candidates = {(d,RT[r['grade']][p]) for r in model['blocks']+model['bans'] if r['teacher'] == t for d,p in CELLS}
+        restricted = t in available
+        candidates = {(d,RT[r['grade']][p]) for r in model['blocks']+model['bans'] if r['teacher'] == t for d,p in calendar}
+        endpoint_score = 0
+        for _,days,rt,(minimum,maximum) in endpoints:
+            n = sum((d,rt) in actual for d in days)
+            if not restricted and rules.get('firstLastDays', True):
+                require(minimum <= n <= maximum, '일반교사 1·7교시 일수')
+            if any((d,rt) in candidates for d in days):
+                endpoint_score += n-minimum
         daily = [sum(day == d for day,rt in actual) for d in range(5)]
-        for d, maximum in enumerate((4,5,3,5,5)):
+        for d, maximum in enumerate(maxima):
             if any(day == d for day,rt in candidates):
-                require((not rules.get('dailyMin', True) or 2 <= daily[d]) and
+                require((restricted or not rules.get('dailyMin', True) or options.get('dailyMin', defaults['dailyMin']) <= daily[d]) and
                         (not rules.get('dailyMax', True) or daily[d] <= maximum), '일반교사 요일별 시수')
             if rules.get('lunchBreak', True):
                 require(not ((d,4) in actual and (d,5) in actual), '점심 보장')
@@ -123,11 +147,8 @@ def check(model, result, options):
         runs = sum(all((d,rt) in actual for rt in ch) for d in range(5) for ch in runs3)
         step = lambda n: 0 if n == 0 else 2**(min(n,5)-1)
         weights = options.get('weights', {})
-        value = weights.get('over4',1) * (sum(daily)-22)
-        if any((d,1) in candidates for d in (1,2,3,4)):
-            value += weights.get('firstlast',1)*(first-2)
-        if any((d,8) in candidates for d in (0,1,3,4)):
-            value += weights.get('firstlast',1)*(last-2)
+        value = weights.get('over4',1) * (sum(daily)-sum(maxima))
+        value += weights.get('firstlast',1)*endpoint_score
         value += weights.get('lunch',1)*step(lunches) + weights.get('run3',1)*step(runs)
         scores[t] = value
     require(scores == result.get('scores'), '불편 점수 재계산 불일치')

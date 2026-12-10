@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
-import {workbookData,teacherRows} from '../assets/solver/excel.js';
 import '../scripts/build.mjs';
+const {workbookData,teacherRows}=await import('../dist/solver/excel.js');
 
 test('friendly controls serialize the existing solver option and run-setting format',async()=>{
   const {readRunSettings}=await import('../dist/solver/app.js');
   const values=xs=>xs.map(value=>({value}));
+  const row=xs=>({querySelectorAll:()=>values(xs)});
   const block=(name,cells)=>({querySelector:()=>({value:name}),querySelectorAll:()=>values(cells)});
   const dependent={querySelector:()=>({value:'주과목'}),querySelectorAll:()=>values(['따르는 과목','다른 과목'])};
   const selections={
@@ -16,11 +17,18 @@ test('friendly controls serialize the existing solver option and run-setting for
     '[data-pair] select':values(['과목 하나','', '과목 둘']),
     '[data-policy-rule]':[{dataset:{policyRule:'leadFridayFirst'},value:'false'},{dataset:{policyRule:'dailyMin'},value:'true'}],
     '[data-dependent]':[dependent],
+    '#exceptSubjects input:checked':values(['진로']),
+    '#splitSubjects input:checked':values(['실습']),
+    '#firstLastDays select':values(['1','3','2','5']),
+    '#dailyMin select':values(['1']),
+    '#dailyMax select':values(['4','5','3','5','6']),
+    '[data-teacher-row]':[block('가상부장',['1,2'])],
+    '[data-fixed]':[{querySelectorAll:sel=>values(sel==='select'?['3','진로']:['1,2','4,7'])}],
     '[data-block]':[block('2A',['1,2','4,7']),block('2A',['1,2','3,3']),block('',[])],
   };
   const numbers={over4:'0',run3:'3',lunch:'6',firstlast:'10',startLimit:'0',limit1:'1800',limit2:'600',limit3:'120',workers:'4'};
-  const root={querySelectorAll:selector=>selections[selector],querySelector:selector=>({value:numbers[selector.slice(1)]})};
-  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],rules:{leadFridayFirst:false,dailyMin:true},weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
+  const root={querySelectorAll:selector=>selections[selector],querySelector:selector=>({'#calendar':row(['1,2','3,3','4,7']),'#leadExclusion':row(['4,7']),'#splitSubjects':{hasAttribute:()=>false}}[selector]??{value:numbers[selector.slice(1)]})};
+  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],rules:{leadFridayFirst:false,dailyMin:true},calendar:[[1,2],[3,3],[4,7]],leadExclusion:{cells:[[4,7]],exceptSubjects:['진로']},firstLastDays:{first:[1,3],last:[2,5]},dailyMin:1,dailyMax:[4,5,3,5,6],splitSubjects:['실습'],fixedPlacements:[{grade:'3',subject:'진로',cells:[[1,2],[4,7]]}],teacherAvailability:{가상부장:[[1,2]]},weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
 });
 
 test('only CP-SAT runtimes ship, the server excludes browser solvers, and headers are scoped',async()=>{
@@ -47,4 +55,19 @@ test('Excel retains real-time fourth periods, negative scores, summary text and 
   assert.deepEqual(sheets[0].rows[0],['=가상교사']);
   const summary=new Map(sheets[3].rows);assert.equal(summary.get('최고 교사 불편 점수'),-3);assert.equal(summary.get('총 불편 점수'),-3);
   assert.equal(summary.get('강사 출근일수'),'{"가상\'강사": 2}');assert.equal(summary.get('단계 1'),'{"stage": "1", "status": "OPTIMAL"}');
+});
+
+
+test('Excel displays configured cells and records changed calendar and options',()=>{
+  const result={
+    options:{calendar:[[0,1],[2,5]],dailyMin:1,pairAllowList:[],gangsaDayCount:{}},
+    blockSlots:[{g:'3',block:'3A',d:0,p:1},{g:'3',block:'3B',d:2,p:5},{g:'3',block:'3C',d:2,p:4}],
+    SEC_PLACE:[{g:'3',t:'가상교사',block:'3A',div:'3A1',sub:'선택',d:0,p:1}],
+  };
+  const [teacher,blocks,,summary]=workbookData({teachers:['가상교사']},result);
+  assert.equal(teacher.rows[2][1],'33A 선택');
+  assert.equal(blocks.rows[3][1],'3A');
+  assert.equal(blocks.rows[7][3],'3B');
+  assert.equal(blocks.rows[6][3],'');
+  assert.deepEqual(JSON.parse(new Map(summary.rows).get('옵션')),result.options);
 });

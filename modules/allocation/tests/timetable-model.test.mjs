@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {exportSolverModel} from '../shared/timetable-model.js';
+import {validateModel} from '../shared/timetable-cpsat.js';
 import {assertState} from '../shared/domain.js';
 import {solverState} from './fixtures/timetable.js';
 
@@ -34,11 +35,20 @@ for(const [name,mutate,pattern] of [
   ['fractional slot',s=>s.groups[0].slots[0].hours=28.5,/양의 정수/],
   ['zero slot',s=>s.groups[0].slots[0].hours=0,/양의 정수/],
   ['teacher over block length',s=>s.assignments[3].teacherId=s.teachers[0].id,/블록 내 교사 배당 합/],
-  ['class weekly total',s=>s.assignments[0].hours=13,/주간 합/],
-  ['class without lessons',s=>s.school.grades[0].classCount=1,/1-1: 학급 주간 합/],
   ['invalid grade',s=>s.courses[0].grade=4,/학년은 1~3/],
   ['invalid homeroom',s=>s.groups[0].label='3-0',/학년-반/],
 ])test(`blocks export: ${name}`,()=>{const state=solverState();mutate(state);const result=exportSolverModel(state);assert.equal(result.model,null);assert.ok(result.errors.some(e=>pattern.test(e)),result.errors.join('\n'));assert.ok(result.errors.every(e=>e.includes(':')));});
+
+for(const [name,mutate,location,total] of [
+  ['class weekly total',s=>{s.assignments[0].hours=13;s.groups[0].slots[0].hours=27;},'3-1',30],
+  ['class without lessons',s=>s.school.grades[0].classCount=1,'1-1',0],
+])test(name+' warns on export and rejects default solver input',()=>{
+  const state=solverState();mutate(state);
+  const {model,errors,warnings}=exportSolverModel(state);
+  assert.deepEqual(errors,[]);
+  assert.ok(warnings.includes(location+': 학급 주간 합 '+total+'시간이 31시간과 다릅니다.'));
+  assert.ok(validateModel(model).errors.includes(location+': 주간 합 '+total+', 31이어야 합니다.'));
+});
 
 test('dependent defaults use exact original strings and only subjects present',()=>{
   const state=solverState();state.courses[0].name='스포츠과학';state.courses[1].name='음악감상과비평(2학년)';

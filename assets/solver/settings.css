@@ -79,3 +79,33 @@
     min-height: 44px;
   }
 }
+
+.setting-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.settings-rule > .ban-grid {
+  margin-top: 12px;
+}
+
+.settings-body .fixed-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+}
+
+#calendar-status:empty {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .settings-body .fixed-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .fixed-controls button {
+    justify-self: start;
+  }
+}

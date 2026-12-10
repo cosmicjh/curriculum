@@ -1,9 +1,11 @@
-"""Input boundary; calendar v1 deliberately matches the notebook."""
+"""Input boundary for the timetable solver."""
 from collections import Counter
 from copy import deepcopy
+import json
+from .calendar import GRID, CELLS, DAYS, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults
 
 POLICY_RULE_IDS = (
-    'leadFridayFirst', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
+    'leadFridayFirst', 'teacherAvailability', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
     'subjectOncePerDay', 'artSplit', 'careerFridayFirst', 'dependents', 'blockTimeBan',
 )
 
@@ -18,10 +20,14 @@ DEFAULT_OPTIONS = {
 }
 
 
-def score_bounds(weights, hours):
+def score_bounds(weights, hours, options=None):
     # The step cost of lunches and runs is capped at 16, even with more runs.
-    a = abs(int(weights.get('over4', 1))) * (hours + 22)
-    b = abs(int(weights.get('firstlast', 1))) * 4
+    options = options or {}
+    daily_max = options.get('dailyMax', DAILY_MAX)
+    periods = first_last_periods(periods_by_day(calendar_cells(options)), options.get('firstLastDays', FIRST_LAST))
+    span = sum(max(minimum, len(days)-minimum) for _,days,_,(minimum,_) in periods)
+    a = abs(int(weights.get('over4', 1))) * (hours + sum(daily_max))
+    b = abs(int(weights.get('firstlast', 1))) * span
     c = 16 * (abs(int(weights.get('lunch', 1))) + abs(int(weights.get('run3', 1))))
     return -a-b-c, a+b+c
 
@@ -77,10 +83,33 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
     deps = options.get('dependents')
     if not isinstance(deps, list) or any(not isinstance(d, dict) or not isinstance(d.get('subject'), str) or not isinstance(d.get('follows'), list) or any(not isinstance(s, str) for s in d['follows']) for d in deps):
         errors.append('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.')
-    from .calendar import CELLS
+    def is_int(n):
+        return type(n) is int or type(n) is float and n.is_integer()
+
+    def pairs(items, grid, *, unique=True):
+        return (isinstance(items, list)
+                and all(isinstance(c, (list, tuple)) and len(c) == 2
+                        and all(is_int(n) for n in c) and tuple(c) in grid for c in items)
+                and (not unique or len(set(map(tuple, items))) == len(items)))
+
+    def integer_cells(items):
+        return [[int(d), int(p)] for d,p in items]
+
+    calendar = CELLS
+    if 'calendar' in options:
+        cs = options['calendar']
+        if not pairs(cs, GRID) or not cs:
+            errors.append('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.')
+        else:
+            selected = set(map(tuple, cs))
+            calendar = [cell for cell in GRID if cell in selected]
+            options['calendar'] = [list(cell) for cell in calendar]
+
     bt = options.get('blockTimeBan')
-    if not isinstance(bt, dict) or any(not isinstance(cells, list) or any(not isinstance(c, (list, tuple)) or len(c) != 2 or any(type(v) is not int for v in c) or tuple(c) not in CELLS for c in cells) for cells in bt.values()):
-        errors.append('블록 금지 칸은 블록별 [요일 0~4, 교시] 배열이어야 합니다.')
+    if not isinstance(bt, dict) or any(not pairs(cs, calendar, unique=False) for cs in bt.values()):
+        errors.append('블록 금지 칸은 블록별 수업 칸 배열이어야 합니다.')
+    else:
+        options['blockTimeBan'] = {name:integer_cells(dict.fromkeys(map(tuple, cs))) for name,cs in bt.items()}
     if not isinstance(limits, (list, tuple)) or len(limits) != 3 or any(type(n) not in (int, float) or not 0 <= n <= 86400 for n in limits):
         errors.append('단계 제한 시간은 0~86400초 숫자 3개여야 합니다.')
     options['limits'] = list(limits) if isinstance(limits, (list, tuple)) else []
@@ -127,6 +156,81 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
     for key, count in sums.items():
         if count > lengths[key[0]]:
             errors.append(f'{key[0]}: 교사 또는 (div, 과목) 합이 blockLen을 초과합니다.')
+    if not errors:
+        defaults = parameter_defaults(m, calendar)
+        allowed_subjects = {r['subject'] for r in m['bans']}
+
+        def subjects(items):
+            return isinstance(items, list) and all(isinstance(sub, str) and sub in allowed_subjects for sub in items)
+
+        def interval(ns):
+            return isinstance(ns, list) and len(ns) == 2 and all(is_int(n) and 0 <= n <= 5 for n in ns) and ns[0] <= ns[1]
+
+        lead = options.get('leadExclusion', defaults['leadExclusion'])
+        if not isinstance(lead, dict) or not pairs(lead.get('cells'), calendar) or not subjects(lead.get('exceptSubjects')):
+            errors.append('부장 제외 칸과 예외 반수업 과목을 확인하세요.')
+        elif 'leadExclusion' in options:
+            options['leadExclusion'] = dict(lead, cells=integer_cells(lead['cells']))
+        if 'firstLastDays' in options:
+            days = options['firstLastDays']
+            if not isinstance(days, dict) or not interval(days.get('first')) or not interval(days.get('last')):
+                errors.append('1·7교시 일수는 각각 0~5의 최소·최대 순서여야 합니다.')
+            else:
+                options['firstLastDays'] = {k:list(map(int,days[k])) for k in ('first','last')}
+        minimum = options.get('dailyMin', defaults['dailyMin'])
+        maxima = options.get('dailyMax', defaults['dailyMax'])
+        valid_min = is_int(minimum) and 0 <= minimum <= 7
+        valid_max = isinstance(maxima, list) and len(maxima) == 5 and all(is_int(n) and 0 <= n <= 7 for n in maxima)
+        if not valid_min:
+            errors.append('하루 최소 시수는 0~7 정수여야 합니다.')
+        elif 'dailyMin' in options:
+            options['dailyMin'] = int(minimum)
+        if not valid_max:
+            errors.append('요일별 최대 시수는 0~7 정수 5개여야 합니다.')
+        elif 'dailyMax' in options:
+            options['dailyMax'] = list(map(int,maxima))
+        rules = options.get('rules', {})
+        if 'splitSubjects' in options:
+            split = options['splitSubjects']
+            if not subjects(split):
+                errors.append('2+1 과목은 반수업 과목명 배열이어야 합니다.')
+            elif split and rules.get('artSplit', True):
+                grouped_hours = Counter()
+                for row in m['bans']:
+                    group = (row['subject'], row['grade'], row['cls'], row['teacher'])
+                    grouped_hours[group] += row['hours']
+                ineligible = {sub for (sub,*_),n in grouped_hours.items() if n != 3}
+                for sub in dict.fromkeys(split):
+                    if sub in ineligible:
+                        errors.append(f'{sub}: 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.')
+        fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
+        if not isinstance(fixed, list) or any(not isinstance(r, dict) or not pairs(r.get('cells'), calendar)
+                or not any(b['grade'] == r.get('grade') and b['subject'] == r.get('subject') for b in m['bans']) for r in fixed):
+            errors.append('고정 배치의 학년, 반수업 과목과 수업 칸을 확인하세요.')
+        else:
+            if 'fixedPlacements' in options:
+                options['fixedPlacements'] = [dict(r, cells=integer_cells(r['cells'])) for r in fixed]
+            if rules.get('careerFridayFirst', True):
+                for r in fixed:
+                    if not r['cells']:
+                        errors.append(f"{r['grade']}학년 {r['subject']}: 고정 배치 칸이 수업 칸 안에 없습니다.")
+        available = options.get('teacherAvailability', {})
+        if not isinstance(available, dict) or any(t not in m['teachers'] or not pairs(cs, calendar) for t,cs in available.items()):
+            errors.append('교사별 배치 가능 칸은 등록 교사별 수업 칸 배열이어야 합니다.')
+        else:
+            if 'teacherAvailability' in options:
+                options['teacherAvailability'] = {teacher:integer_cells(cs) for teacher,cs in available.items()}
+            if rules.get('teacherAvailability', True):
+                for teacher, cells in available.items():
+                    if not cells and teacher in totals:
+                        errors.append(f'{teacher}: 배치 가능 칸이 수업 칸 안에 없습니다.')
+        if not errors and rules.get('dailyMin', True) and rules.get('dailyMax', True):
+            restricted = available if rules.get('teacherAvailability', True) else {}
+            if any(teacher not in m['gangsa'] and teacher not in restricted for teacher in totals):
+                active_days = {d for d,p in calendar}
+                for d,day in enumerate(DAYS):
+                    if d in active_days and minimum > maxima[d]:
+                        errors.append(f'{day}요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.')
     classes = m.get('classes')
     if classes is not None:
         if not isinstance(classes, dict) or any(g not in ('1', '2', '3') or type(n) is not int or not 0 <= n <= 100 for g, n in classes.items()):
@@ -142,7 +246,31 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
                 block_hours = sum(n for (grade, _), n in lengths.items() if grade == g)
                 for cls in range(1, count+1):
                     h = sum(r['hours'] for r in m['bans'] if r['grade'] == g and r['cls'] == str(cls))
-                    if h + block_hours != 31:
-                        errors.append(f'{g}-{cls}: 주간 합 {h + block_hours}, 31이어야 합니다.')
+                    if h + block_hours != len(calendar):
+                        errors.append(f'{g}-{cls}: 주간 합 {h + block_hours}, {len(calendar)}이어야 합니다.')
     m['teacherTotal'] = dict(totals)
     return m, options, errors
+
+
+def result_parameters(model, options):
+    def canonical(k, value):
+        if isinstance(value, list):
+            items = [canonical('', item) for item in value]
+            if k in ('dailyMax','first','last') or all(type(n) in (int,float) for n in value):
+                return items
+            return sorted(set(json.dumps(item, sort_keys=True) for item in items))
+        if isinstance(value, dict):
+            return {key:canonical(key, item) for key,item in value.items()}
+        return value
+
+    result = dict(options)
+    for key, default in parameter_defaults(model, calendar_cells(options)).items():
+        if key not in options:
+            continue
+        if key == 'splitSubjects' and any(r['subject'] in options[key] and not r.get('art') for r in model['bans']):
+            continue
+        if canonical(key, options[key]) == canonical(key, default):
+            del result[key]
+    if result.get('rules', {}).get('teacherAvailability') is True:
+        result['rules'] = {k:v for k,v in result['rules'].items() if k != 'teacherAvailability'}
+    return result

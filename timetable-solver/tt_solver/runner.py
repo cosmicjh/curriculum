@@ -27,7 +27,7 @@ def atomic_json(path, value):
 
 
 def run(model, options, out, limits=(1800,600,120), warm_start=None, start_limit=None):
-    from .validation import POLICY_RULE_IDS, validate
+    from .validation import POLICY_RULE_IDS, result_parameters, validate
     from .engine import solve
     from .checker import check
     from .excel import write_excel
@@ -58,6 +58,8 @@ def run(model, options, out, limits=(1800,600,120), warm_start=None, start_limit
             if not isinstance(rules, dict) or not any(rules.get(rule) is False for rule in POLICY_RULE_IDS):
                 result_options = dict(result_options)
                 del result_options['rules']
+        if not errors:
+            result_options = result_parameters(normalized, result_options)
         result = dict(modelHash=hashlib.sha256(json.dumps(model, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest(), options=result_options, stages=[], checker={'ok':None,'status':'미실행','errors':[]})
         if errors:
             result.update(status='VALIDATION_ERROR', errors=errors)
