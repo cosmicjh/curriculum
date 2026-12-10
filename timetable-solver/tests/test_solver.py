@@ -252,6 +252,33 @@ class EngineTests(unittest.TestCase):
                 strict = dict(options, rules=dict(options['rules'], **{rule: True}))
                 self.assertEqual(check(m, result, strict)['errors'], [error])
 
+    def test_joined_lunch_counts_in_runs_and_scores(self):
+        root = Path(__file__).resolve().parents[2] / 'modules/allocation/tests/fixtures/timetable-cpsat/lunch-joined'
+        fixture = read_json(root/'input.json')
+        result = read_json(root/'checker.json')[0]['result']
+        m, options = self.normalized(fixture['model'], fixture['options'])
+        self.assertEqual(result['scores'], {'constructor': 4, 'toString': 0})
+        self.assertEqual(m['teacherTotal'].get('toString', 0), 0)
+        self.assertEqual(score_bounds(options['weights'], 4), (-16, 16))
+        self.assertTrue(check(m, result, options)['ok'])
+        enabled = dict(options, rules=dict(options['rules'], maxRun3=True))
+        self.assertEqual(check(m, result, enabled)['errors'], ['최대 3연강'])
+        enabled['rules']['lunchBreak'] = True
+        unjoined = dict(result, scores={'constructor': 2, 'toString': 0})
+        self.assertEqual(check(m, unjoined, enabled)['errors'], ['점심 보장'])
+
+    def test_result_serializes_rules_only_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for rules, included in (({}, False), ({'dailyMin': True}, False), ({'dailyMin': False}, True)):
+                with self.subTest(rules=rules):
+                    out = Path(tmp)
+                    run(moving(), {'rules': rules}, out, limits=(5, 0, 0))
+                    saved = read_json(out/'result.json')
+                    self.assertEqual(saved['status'], 'SUCCESS')
+                    self.assertEqual('rules' in saved['options'], included)
+                    if included:
+                        self.assertIs(saved['options']['rules']['dailyMin'], False)
+
     def test_checker_rejects_tampering_and_class_overlap(self):
         m,o=self.normalized(full_class());r=solve(m,o,(5,0,0));self.assertTrue(check(m,r,o)['ok'])
         bad=copy.deepcopy(r);bad['BAN_PLACE'][1].update(d=bad['BAN_PLACE'][0]['d'],p=bad['BAN_PLACE'][0]['p'])

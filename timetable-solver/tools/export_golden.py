@@ -50,6 +50,17 @@ def cases():
         'blockTimeBan':{'3A':[list(cell) for cell in CELLS]}, 'dependents':[{'subject':'주과목','follows':['후속']}],
     }
 
+    m = copy.deepcopy(full)
+    m['classes'] = {'1': 1}
+    m['teachers'] += ['constructor', 'toString']
+    m['bans'][1].update(subject='반복 과목', teacher='constructor', art=False)
+    m['blocks'] = [dict(grade='3', block='3A', blockLen=1, div='3A1', subject='이동', teacher='constructor', hours=1)]
+    yield 'lunch-joined', m, {
+        'rules': dict.fromkeys(('firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3', 'subjectOncePerDay'), False),
+        'weights': dict(over4=0, run3=1, lunch=0, firstlast=0),
+        'blockTimeBan': {'3A': [list(cell) for cell in CELLS if cell != (0, 4)]},
+    }
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -73,7 +84,7 @@ def export(raw, overrides, target, name, previous=None):
             teachers=[t for t in m['teachers'] if t not in m['gangsa']]
             bounds=[score_bounds(o['weights'],m['teacherTotal'].get(t,0)) for t in teachers]
             occ=engine.teacher_occupancy(cm,slot,blocks,sb,y,bu,place,m['teachers'])
-            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'])
+            pen=engine.discomfort_terms(cm,occ,teachers,o['weights'],m['teacherTotal'],rules=o.get('rules'))
             mx=cm.NewIntVar(min([b[0] for b in bounds] or [0]),max([b[1] for b in bounds] or [0]),'maxpen')
             for p in pen.values():cm.Add(mx>=p)
             if stage=='2':cm.Minimize(mx)
@@ -83,6 +94,10 @@ def export(raw, overrides, target, name, previous=None):
         pb=cp_model_pb2.CpModelProto.FromString(path.read_bytes())
         write(f'{stage}.json',MessageToDict(pb))
         if stage=='1':
+            if name == 'lunch-joined':
+                # Fix the checker sample at real slots 2, 3, 4, 5 after exporting the proto.
+                for unit, period in zip(bu[1]['units'], (2, 3, 4)):
+                    cm.Add(unit['cells'][0, period] == 1)
             s=cp_model.CpSolver();s.parameters.max_time_in_seconds=20;s.parameters.num_search_workers=1
             status=s.Solve(cm);assert status in (cp_model.OPTIMAL,cp_model.FEASIBLE),(name,s.StatusName(status))
             strict=hints.capture(s,slot,y,bu,include_bans=False);write('strict-hint.json',strict)

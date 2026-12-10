@@ -36,8 +36,10 @@ export function normalizeProto(value){
     if(typeof v==='bigint'||(typeof v==='string'&&/^-?\d+$/.test(v))){const n=BigInt(v);return n>=BigInt(Number.MIN_SAFE_INTEGER)&&n<=BigInt(Number.MAX_SAFE_INTEGER)?Number(n):String(n);}return v;
   };return walk(value);
 }
+const switchedRules=new Set();
 for(const name of (await readdir(root,{withFileTypes:true})).filter(entry=>entry.isDirectory()).map(entry=>entry.name)){
   const dir=new URL(`${name}/`,root),input=await json(new URL('input.json',dir)),v=validateModel(input.model,input.options),stages=await json(new URL('stages.json',dir));
+  for(const [id,enabled] of Object.entries(v.options.rules??{}))if(enabled===false)switchedRules.add(id);
   let prior;try{prior=await json(new URL('warm-start.json',dir));}catch(e){if(e.code!=='ENOENT')throw e;}
   const strict=new Map(Object.entries(await json(new URL('strict-hint.json',dir))));
   test(`Python proto parity: ${name}`,async t=>{
@@ -56,6 +58,9 @@ for(const name of (await readdir(root,{withFileTypes:true})).filter(entry=>entry
     for(const c of cases)assert.deepEqual(checkTimetable(v.model,c.result,v.options),c.expected);
   });
 }
+test('Python proto fixtures switch off every policy rule',()=>{
+  assert.deepEqual([...switchedRules].sort(),POLICY_RULES.map(r=>r.id).sort());
+});
 
 const ruleCases=await json(new URL('checker-rules.json',root));
 for(const c of ruleCases)test(`Python isolated checker rejection: ${c.name}`,()=>{
@@ -99,6 +104,7 @@ test('WASM honors rule switches through each stage and retains negative first/la
   assert.equal(result.status,'SUCCESS');
   assert.equal(result.adoptedStage,'2.5');
   assert.equal(result.checker.ok,true);
+  assert.equal(result.options.rules.dailyMin,false);
   assert(result.scores.가상교사<0);
   assert.deepEqual(result.options.blockTimeBan,options.blockTimeBan);
   assert.deepEqual(result.options.dependents,options.dependents);
@@ -112,6 +118,30 @@ test('WASM honors rule switches through each stage and retains negative first/la
   invalid.scores=checkTimetable(v.model,invalid,result.options).scores;
   assert.deepEqual(checkTimetable(v.model,invalid,result.options).errors,['하루 과목 횟수']);
   assert.equal(checkTimetable(v.model,invalid,{...result.options,rules:{...result.options.rules,subjectOncePerDay:false}}).ok,true);
+});
+test('joined lunch periods count as consecutive in the model and independent checker',async()=>{
+  const {model,options}=await json(new URL('lunch-joined/input.json',root));
+  const [{result}]=await json(new URL('lunch-joined/checker.json',root));
+  const v=validateModel(model,options),rules={...v.options.rules,maxRun3:true};
+  assert.deepEqual(result.scores,{constructor:4,toString:0});
+  assert.deepEqual(checkTimetable(v.model,result,{...options,rules}).errors,['최대 3연강']);
+  assert.deepEqual(checkTimetable(v.model,{...result,scores:{constructor:2,toString:0}},
+    {...options,rules:{...rules,lunchBreak:true}}).errors,['점심 보장']);
+  const inheritedScores=Object.assign(Object.create({toString:0}),{constructor:4,other:0});
+  assert.deepEqual(checkTimetable(v.model,{...result,scores:inheritedScores},options).errors,['불편 점수 재계산 불일치']);
+
+  for(const maxRun3 of [true,false]){
+    const b=buildStage(v.model,{...v.options,rules:{...rules,maxRun3}},api,{stage:'2',bestPlaced:31});
+    b.banUnit.get(1).units.forEach((u,i)=>b.cm.add(u.cells.get(JSON.stringify([0,i+2])).eq(1)));
+    const bytes=await api.CpSat.createModel(b.cm.modelProto);
+    const {response}=await api.CpSat.solveProto(bytes,{numWorkers:1,maxTimeInSeconds:10});
+    if(maxRun3)assert([3,'INFEASIBLE'].includes(response.status));
+    else{
+      assert([4,'OPTIMAL'].includes(response.status));
+      for(const [teacher,score] of b.pen)assert.equal(Number(response.solution[score.index]),result.scores[teacher]);
+      assert.equal(scoreBounds(options.weights,4)[1],16);
+    }
+  }
 });
 test('rule IDs match Python and validation applies defaults and ignores retired IDs',async()=>{
   const source=await readFile(new URL('../../../timetable-solver/tt_solver/validation.py',import.meta.url),'utf8');
@@ -132,9 +162,11 @@ test('WASM solve, warm start, skipped stage zero, progress and cancellation',asy
   const input=await json(new URL('small/input.json',root)),events=[];
   const result=await solveTimetable(input.model,{},api,{limits:[10,0,0],workers:1,onProgress:e=>events.push(e)});
   assert.equal(result.status,'SUCCESS');assert.equal(result.checker.ok,true);assert.equal(result.stages[0].reason,'zero_limit');assert.equal(result.stages[1].status,'OPTIMAL');
+  assert.equal(Object.hasOwn(result.options,'rules'),false);
   assert.ok(events.some(e=>e.type==='stage-start'));assert.ok(events.some(e=>e.type==='stage-end'));assert.ok(events.some(e=>e.type==='solution'));
-  const again=await solveTimetable(input.model,{startLimit:10},api,{limits:[10,1,1],workers:1,warmStart:result});
+  const again=await solveTimetable(input.model,{startLimit:10,rules:{dailyMin:true}},api,{limits:[10,1,1],workers:1,warmStart:result});
   assert.equal(again.status,'SUCCESS');assert.equal(again.warmStart.matchRate,1);assert.equal(again.stages[0].reason,'previous_result');
+  assert.equal(Object.hasOwn(again.options,'rules'),false);
   const abort=new AbortController();abort.abort();assert.equal((await solveTimetable(input.model,{},api,{signal:abort.signal})).status,'CANCELLED');
   const live=new AbortController();const cancelled=await solveTimetable(input.model,{},api,{signal:live.signal,workers:1,limits:[10,0,0],onProgress:e=>{if(e.type==='stage-start')live.abort();}});assert.equal(cancelled.status,'CANCELLED');
 });

@@ -239,7 +239,8 @@ document.addEventListener('visibilitychange',()=>{if(worker&&!document.hidden)lo
 function stop(text){worker?.terminate();worker=null;wake?.release().catch(()=>{});wake=null;$('keep-open').hidden=true;message(text);$('progress').textContent=text;update();}
 function renderResult(){
   $('result-section').hidden=false;$('result-status').textContent=`${result.status} · ${result.checker.status}`;
-  $('result').innerHTML=(result.checker.errors.length?'<ul>'+result.checker.errors.map(e=>`<li>${esc(e)}</li>`).join('')+'</ul>':'')+model.teachers.map(t=>`<details><summary>${esc(t)}${result.scores?.[t]!==undefined?' · 불편 '+esc(result.scores[t]):''}</summary><div class="table-wrap"><table><tbody>${teacherRows(t,result).map((r,i)=>'<tr>'+r.map((v,j)=>`<${i===0||j===0?'th':'td'}>${esc(v)}</${i===0||j===0?'th':'td'}>`).join('')+'</tr>').join('')}</tbody></table></div></details>`).join('');
+  const scores=result.scores??{};
+  $('result').innerHTML=(result.checker.errors.length?'<ul>'+result.checker.errors.map(e=>`<li>${esc(e)}</li>`).join('')+'</ul>':'')+model.teachers.map(t=>`<details><summary>${esc(t)}${Object.hasOwn(scores,t)?' · 불편 '+esc(scores[t]):''}</summary><div class="table-wrap"><table><tbody>${teacherRows(t,result).map((r,i)=>'<tr>'+r.map((v,j)=>`<${i===0||j===0?'th':'td'}>${esc(v)}</${i===0||j===0?'th':'td'}>`).join('')+'</tr>').join('')}</tbody></table></div></details>`).join('');
   stages(result.stages);
 }
 async function save(){

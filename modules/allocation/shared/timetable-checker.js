@@ -4,10 +4,15 @@ const RT={'1':[0,1,2,3,4,6,7,8],'2':[0,1,2,3,4,6,7,8],'3':[0,1,2,3,5,6,7,8]};
 const CELLS=PBD.flatMap((ps,d)=>ps.map(p=>[d,p])),key=(...k)=>JSON.stringify(k);
 const valid=(d,p)=>Number.isInteger(d)&&Number.isInteger(p)&&!!PBD[d]?.includes(p);
 const inc=(m,...k)=>m.set(key(...k),(m.get(key(...k))??0)+1),count=(m,...k)=>m.get(key(...k))??0;
-const pairs=n=>[...new Set([[1,2,3,4,6,7,8],[1,2,3,5,6,7,8]].flatMap(r=>r.slice(0,r.length-n+1).map((_,i)=>key(...r.slice(i,i+n)))))].map(JSON.parse);
+function pairs(n,joinLunch){
+  const rails=[[1,2,3,4,6,7,8],[1,2,3,5,6,7,8]];
+  if(joinLunch)rails.push([1,2,3,4,5,6,7,8]);
+  return [...new Set(rails.flatMap(r=>r.slice(0,r.length-n+1).map((_,i)=>key(...r.slice(i,i+n)))))].map(JSON.parse);
+}
 export function checkTimetable(model,result,options={}){
   const errors=new Set(),require=(ok,msg)=>{if(!ok)errors.add(msg);},source=new Map();
   const rules=options.rules??{};
+  const runs3=pairs(3,rules.lunchBreak===false),runs4=rules.maxRun3===false?[]:pairs(4,rules.lunchBreak===false);
   for(const kind of ['blocks','bans'])model[kind].forEach((r,i)=>source.set(r.rowId??`${kind}:${i}`,[kind,r]));
   const lengths=new Map(model.blocks.map(r=>[key(r.grade,r.block),r.blockLen])),slotBy=new Map(),gradeBlock=new Map(),seen=new Set();
   for(const r of result.blockSlots??[]){
@@ -66,16 +71,17 @@ export function checkTimetable(model,result,options={}){
     for(let d=0;d<5;d++){
       if([...candidates].some(k=>JSON.parse(k)[0]===d))require((rules.dailyMin===false||daily[d]>=2)&&(rules.dailyMax===false||daily[d]<=[4,5,3,5,5][d]),'일반교사 요일별 시수');
       if(rules.lunchBreak!==false)require(!(has(d,4)&&has(d,5)),'점심 보장');
-      if(rules.maxRun3!==false)require(!pairs(4).some(ch=>ch.every(rt=>has(d,rt))),'최대 3연강');
+      require(!runs4.some(ch=>ch.every(rt=>has(d,rt))),'최대 3연강');
     }
-    let lunches=0,runs=0;for(let d=0;d<5;d++){if((has(d,4)&&has(d,6))||(has(d,3)&&has(d,5)))lunches++;runs+=pairs(3).filter(ch=>ch.every(rt=>has(d,rt))).length;}
+    let lunches=0,runs=0;for(let d=0;d<5;d++){if((has(d,4)&&has(d,6))||(has(d,3)&&has(d,5)))lunches++;runs+=runs3.filter(ch=>ch.every(rt=>has(d,rt))).length;}
     const w=k=>options.weights?.[k]??1,step=n=>n===0?0:2**(Math.min(n,5)-1);
     let value=w('over4')*(daily.reduce((a,b)=>a+b,0)-22);
     if([1,2,3,4].some(d=>candidates.has(key(d,1))))value+=w('firstlast')*(first-2);
     if([0,1,3,4].some(d=>candidates.has(key(d,8))))value+=w('firstlast')*(last-2);
     value+=w('lunch')*step(lunches)+w('run3')*step(runs);Object.defineProperty(scores,t,{value,enumerable:true,configurable:true});
   }
-  require(!!result.scores&&Object.keys(scores).length===Object.keys(result.scores).length&&Object.entries(scores).every(([t,v])=>result.scores[t]===v),'불편 점수 재계산 불일치');
+  const reported=Object.entries(result.scores??{});
+  require(!!result.scores&&Object.keys(scores).length===reported.length&&reported.every(([t,v])=>Object.hasOwn(scores,t)&&scores[t]===v),'불편 점수 재계산 불일치');
   return {ok:!errors.size,status:errors.size?'검증 실패':'검증 통과',errors:[...errors].sort(),scores};
 }
 export const check=checkTimetable;

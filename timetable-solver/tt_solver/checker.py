@@ -3,14 +3,19 @@ from collections import Counter, defaultdict
 from .calendar import CELLS, PBD, RT
 
 
-def chains(length):
-    rails = ([1,2,3,4,6,7,8], [1,2,3,5,6,7,8])
+def chains(length, join_lunch=False):
+    rails = [[1,2,3,4,6,7,8], [1,2,3,5,6,7,8]]
+    if join_lunch:
+        rails.append([1,2,3,4,5,6,7,8])
     return sorted({tuple(rail[i:i+length]) for rail in rails for i in range(len(rail)-length+1)})
 
 
 def check(model, result, options):
     errors = []
     rules = options.get('rules', {})
+    join_lunch = not rules.get('lunchBreak', True)
+    runs3 = chains(3, join_lunch)
+    runs4 = chains(4, join_lunch) if rules.get('maxRun3', True) else []
     def require(ok, message):
         if not ok:
             errors.append(message)
@@ -113,10 +118,9 @@ def check(model, result, options):
                         (not rules.get('dailyMax', True) or daily[d] <= maximum), '일반교사 요일별 시수')
             if rules.get('lunchBreak', True):
                 require(not ((d,4) in actual and (d,5) in actual), '점심 보장')
-            if rules.get('maxRun3', True):
-                require(not any(all((d,rt) in actual for rt in ch) for ch in chains(4)), '최대 3연강')
+            require(not any(all((d,rt) in actual for rt in ch) for ch in runs4), '최대 3연강')
         lunches = sum(((d,4) in actual and (d,6) in actual) or ((d,3) in actual and (d,5) in actual) for d in range(5))
-        runs = sum(all((d,rt) in actual for rt in ch) for d in range(5) for ch in chains(3))
+        runs = sum(all((d,rt) in actual for rt in ch) for d in range(5) for ch in runs3)
         step = lambda n: 0 if n == 0 else 2**(min(n,5)-1)
         weights = options.get('weights', {})
         value = weights.get('over4',1) * (sum(daily)-22)

@@ -19,7 +19,7 @@ DEFAULT_OPTIONS = {
 
 
 def score_bounds(weights, hours):
-    # Every term is bounded, including negative over4 and first/last constants.
+    # The step cost of lunches and runs is capped at 16, even with more runs.
     a = abs(int(weights.get('over4', 1))) * (hours + 22)
     b = abs(int(weights.get('firstlast', 1))) * 4
     c = 16 * (abs(int(weights.get('lunch', 1))) + abs(int(weights.get('run3', 1))))

@@ -12,13 +12,14 @@ const entries=map=>[...map].map(([k,v])=>[JSON.parse(k),v]);
 const values=map=>[...map.values()];
 const get=(map,...k)=>map.get(key(...k));
 const set=(map,k,v)=>map.set(key(...k),v);
-function chains(n){
+function chains(n,joinLunch){
   const adj=new Set(['1,2','2,3','3,4','3,5','4,6','5,6','6,7','7,8']), result=[];
+  if(joinLunch)adj.add('4,5');
   const extend=p=>{if(p.length===n){result.push(p);return;}for(let i=1;i<=8;i++)if(i>p.at(-1)&&adj.has(`${p.at(-1)},${i}`))extend([...p,i]);};
   for(let i=1;i<=8;i++)extend([i]);return result;
 }
 export function scoreBounds(weights={},hours=0){
-  // First/last each contribute -2 to 2, including when the day limits are off.
+  // First/last each contribute -2 to 2, and stepCost caps any count at 16.
   const a=Math.abs(weights.over4??1)*(hours+22)+Math.abs(weights.firstlast??1)*4+16*(Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
   return [-a,a];
 }
@@ -108,6 +109,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   }
   const occ=new Map();for(const [[t,d,rt],vs] of entries(raw())){const b=cm.newBoolVar(`oc_${t}_${d}_${rt}`);cm.addMaxEquality(b,vs);set(occ,[t,d,rt],b);}
   if(rules.lunchBreak!==false)for(const t of m.teachers){if(m.gangsa.includes(t))continue;for(let d=0;d<5;d++){const a=get(occ,t,d,4),b=get(occ,t,d,5);if(a&&b)le(sum([a,b]),1);}}
+  const runs4=rules.maxRun3===false?[]:chains(4,rules.lunchBreak===false);
   for(const t of m.teachers){
     if(m.gangsa.includes(t))continue;
     if(rules.firstLastDays!==false)for(const [tag,ds,rt] of [['f1',[1,2,3,4],1],['f7',[0,1,3,4],8]]){
@@ -116,7 +118,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
     }
     if(rules.dailyMax!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),MAX[d]);}
     if(dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(2));}
-    if(rules.maxRun3!==false)for(let d=0;d<5;d++)for(const ch of chains(4)){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
+    for(let d=0;d<5;d++)for(const ch of runs4){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
   }
   const units=[...banUnit.values()].flatMap(b=>b.units);
   return {cm,slot,blocks,secs,y,banUnit,place,total:units.length,placed:sum(units.map(u=>u.placed)),api};
@@ -132,8 +134,9 @@ export function stepCost(cm,terms,tag,weight,api){
   for(const [k,add] of [[1,1],[2,1],[3,2],[4,4],[5,8]]){const v=cm.newBoolVar(`ge${k}_${tag}`);cm.add(n.ge(k)).onlyEnforceIf(v);cm.add(n.le(k-1)).onlyEnforceIf(v.not());ges.push(v.times(add));}
   return E.from(E.sum(ges)).times(weight);
 }
-export function discomfortTerms(b,occ,teachers,weights={},hours={}){
+export function discomfortTerms(b,occ,teachers,weights={},hours={},rules={}){
   const {cm,api}=b,E=api.LinearExpr,w=k=>weights[k]??1,pen=new Map();
+  const runs3=chains(3,rules.lunchBreak===false);
   const and=(v,xs)=>{cm.addBoolAnd(xs).onlyEnforceIf(v);cm.addBoolOr(xs.map(x=>x.not())).onlyEnforceIf(v.not());};
   for(const t of teachers){
     const terms=[];
@@ -144,9 +147,9 @@ export function discomfortTerms(b,occ,teachers,weights={},hours={}){
       const daily=[];for(const [tag,a,c] of [['A',4,6],['B',3,5]]){const xs=[get(occ,t,d,a),get(occ,t,d,c)];if(xs.every(Boolean)){const v=cm.newBoolVar(`lun${tag}_${t}_${d}`);and(v,xs);daily.push(v);}}
       if(daily.length){const v=cm.newBoolVar(`lunday_${t}_${d}`);cm.addMaxEquality(v,daily);lunches.push(v);}
     }terms.push(stepCost(cm,lunches,`lun_${t}`,w('lunch'),api));
-    const runs=[];for(let d=0;d<5;d++)for(const ch of chains(3)){const xs=ch.map(rt=>get(occ,t,d,rt));if(xs.every(Boolean)){const v=cm.newBoolVar(`r3_${t}_${d}_${ch[0]}_${ch[2]}`);and(v,xs);runs.push(v);}}
+    const runs=[];for(let d=0;d<5;d++)for(const ch of runs3){const xs=ch.map(rt=>get(occ,t,d,rt));if(xs.every(Boolean)){const v=cm.newBoolVar(`r3_${t}_${d}_${ch[0]}_${ch[2]}`);and(v,xs);runs.push(v);}}
     terms.push(stepCost(cm,runs,`run_${t}`,w('run3'),api));
-    const [lo,hi]=scoreBounds(weights,hours[t]??0),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
+    const [lo,hi]=scoreBounds(weights,Object.hasOwn(hours,t)?hours[t]:0),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
   }return pen;
 }
 
@@ -194,8 +197,9 @@ export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=ne
     if(warmStart){const mapped=hintFromResult(m,warmStart,b);hint=mapped.hint;b.warmStart=mapped.stats;}applyHint(b,hint);if(b.total)b.cm.maximize(b.placed);else b.cm.minimize(0);
   }else{
     b.cm.add(b.total?E.from(b.placed).eq(bestPlaced):bestPlaced===0);applyHint(b,hint);
-    const teachers=m.teachers.filter(t=>!m.gangsa.includes(t)),bounds=teachers.map(t=>scoreBounds(options.weights,m.teacherTotal[t]??0));
-    b.pen=discomfortTerms(b,teacherOccupancy(b),teachers,options.weights,m.teacherTotal);
+    const teachers=m.teachers.filter(t=>!m.gangsa.includes(t)),hours=m.teacherTotal??{};
+    const bounds=teachers.map(t=>scoreBounds(options.weights,Object.hasOwn(hours,t)?hours[t]:0));
+    b.pen=discomfortTerms(b,teacherOccupancy(b),teachers,options.weights,hours,options.rules);
     b.maxpen=b.cm.newIntVar(Math.min(...bounds.map(x=>x[0]),...(bounds.length?[]:[0])),Math.max(...bounds.map(x=>x[1]),...(bounds.length?[]:[0])),'maxpen');
     for(const v of b.pen.values())b.cm.add(b.maxpen.ge(v));
     if(stage==='2')b.cm.minimize(b.maxpen);
@@ -268,7 +272,11 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
   const checked=validateModel(model,overrides,limits),m=checked.model,options=checked.options;
   try{if(warmStart!==undefined&&warmStart!==null)validateWarmStart(warmStart);}catch(e){checked.errors.push(e.message);}
   const digest=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(sortedJSON(model))));
-  const result={modelHash:[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),options:options??overrides,stages:[],checker:{ok:null,status:'미실행',errors:[]},status:'UNKNOWN',adoptedStage:null};
+  let resultOptions=options??overrides;
+  if(resultOptions&&Object.hasOwn(resultOptions,'rules')&&!POLICY_RULES.some(({id})=>options?.rules?.[id]===false)){
+    resultOptions={...resultOptions};delete resultOptions.rules;
+  }
+  const result={modelHash:[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),options:resultOptions,stages:[],checker:{ok:null,status:'미실행',errors:[]},status:'UNKNOWN',adoptedStage:null};
   if(checked.errors.length)return {...result,status:'VALIDATION_ERROR',errors:checked.errors};
   let hint=new Map(),strictHint=new Map(),bestPlaced,bestMax;
   const initial={stage:'0',relaxed:'daily_min',status:'SKIPPED',objective:null,wall_time:0,adopted:false};result.stages.push(initial);
