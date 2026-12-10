@@ -167,13 +167,15 @@ try{
   await page.goto(pages+'/curriculum/admin.html');await idle();await login();await page.locator('[data-action=edit-student]').first().click();await page.locator('#edit-name').waitFor();await idle();await page.locator('#edit-name').fill('Pages입력보호');await page.locator('form[data-form=save-student] button.primary').click();await page.waitForFunction(()=>!document.querySelector('#modal').open);await idle();assert.equal((await h.api('adminStudent',{id:'student-one'},cookieAdmin.cookie)).data.student.name,'Pages입력보호');assert.equal(new URL(page.url()).origin,pages);
   assert(await page.evaluate(key=>{const s=JSON.parse(sessionStorage.getItem(key));return s?.role==='admin'&&/^[a-f0-9]{64}$/.test(s.token)&&s.expiresAt>Date.now()&&!/[a-f0-9]{64}/.test(JSON.stringify({...localStorage}));},tabKey));
  });
- await step('Pages loads the admin solver tab and blocks a different course term',async()=>{
+ await step('Pages loads the admin solver tab for a different course term',async()=>{
   await clickMenu(page,page.locator('.admin-nav [data-tab=timetable]'));await idle();
   const solver=page.getByRole('link',{name:'브라우저에서 계산',exact:true});
   assert.equal(await solver.getAttribute('href'),api+'/solver');
   assert.equal(await solver.getAttribute('target'),'_blank');assert.match(await solver.getAttribute('rel'),/\bnoopener\b/);
-  assert(await page.getByRole('button',{name:'솔버 모델 내보내기',exact:true}).isDisabled());
-  assert.match(await page.locator('[aria-label="내보내기 오류"]').innerText(),/학기.*다릅니다/);
+  assert(await page.getByRole('button',{name:'솔버 모델 내보내기',exact:true}).isEnabled());
+  const status=page.locator('#admin-content [role=status]');
+  assert.equal(await status.locator('p').innerText(),'2026-1 · 점검을 통과했습니다.');
+  assert(await status.getByText('통합시간표 2026-2',{exact:true}).isVisible());
  });
  await step('Pages 관리자 시수배당표가 같은 탭 새로고침 뒤 복원된다',async()=>{
   await clickMenu(page,page.locator('.admin-nav [data-tab=hours]'));await idle();
