@@ -9,6 +9,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import * as api from 'or-tools-wasm/cp-sat';
 import {validateModel,buildStage,solveTimetable,scoreBounds} from '../shared/timetable-cpsat.js';
 import {checkTimetable} from '../shared/timetable-checker.js';
+import {POLICY_RULES} from '../shared/timetable-rules.js';
 api.setCloudNoticeEnabled(false);
 after(async()=>api.terminateLoadedRuntimeThreads());
 const root=new URL('./fixtures/timetable-cpsat/',import.meta.url);
@@ -72,6 +73,60 @@ test('isolated checker fixtures cover every required rule',()=>{
     'four-consecutive','lunch-two-fourth-periods','art-two-plus-one','dependent-subject','instructor-days',
     'two-per-day-separation','subject-once-per-day','score-recalculation',
   ].sort());
+});
+test('only the switched-off checker rules accept their isolated violations',()=>{
+  const switches={
+    'block-forbidden-cell':'blockTimeBan','lead-friday-first':'leadFridayFirst',
+    'grade-three-career':'careerFridayFirst','first-period-day-count':'firstLastDays',
+    'last-period-day-count':'firstLastDays','daily-hours-lower':'dailyMin','daily-hours-upper':'dailyMax',
+    'four-consecutive':'maxRun3','lunch-two-fourth-periods':'lunchBreak','art-two-plus-one':'artSplit',
+    'dependent-subject':'dependents','two-per-day-separation':'subjectOncePerDay','subject-once-per-day':'subjectOncePerDay',
+  };
+  for(const c of ruleCases){
+    const id=switches[c.name];
+    assert.deepEqual(checkTimetable(c.model,c.invalid,{...c.options,rules:id?{[id]:false}:{dailyMin:false}}),
+      id?{...c.invalidExpected,ok:true,status:'검증 통과',errors:[]}:c.invalidExpected,c.name);
+  }
+  for(const [name,id] of [['daily-hours-lower','dailyMax'],['daily-hours-upper','dailyMin']]){
+    const c=ruleCases.find(c=>c.name===name);
+    assert.deepEqual(checkTimetable(c.model,c.invalid,{...c.options,rules:{[id]:false}}),c.invalidExpected,name);
+  }
+});
+test('WASM honors rule switches through each stage and retains negative first/last penalties',async()=>{
+  const {model,options}=await json(new URL('rules-off/input.json',root));
+  const result=await solveTimetable(model,{...options,startLimit:5,weights:{over4:0,lunch:0,run3:0,firstlast:10}},api,
+    {limits:[10,5,5],workers:1});
+  assert.equal(result.status,'SUCCESS');
+  assert.equal(result.adoptedStage,'2.5');
+  assert.equal(result.checker.ok,true);
+  assert(result.scores.가상교사<0);
+  assert.deepEqual(result.options.blockTimeBan,options.blockTimeBan);
+  assert.deepEqual(result.options.dependents,options.dependents);
+  const art=result.BAN_PLACE.filter(r=>r.sub==='미술');
+  assert.equal(new Set(art.map(r=>r.d)).size,3);
+  const invalid=structuredClone(result),first=invalid.BAN_PLACE.find(r=>r.sub==='미술');
+  const other=invalid.BAN_PLACE.find(r=>r.d===first.d&&r.sub!=='미술');
+  const second=invalid.BAN_PLACE.find(r=>r.sub==='미술'&&r.d!==first.d);
+  [[other.d,other.p],[second.d,second.p]]=[[second.d,second.p],[other.d,other.p]];
+  const v=validateModel(model,result.options);
+  invalid.scores=checkTimetable(v.model,invalid,result.options).scores;
+  assert.deepEqual(checkTimetable(v.model,invalid,result.options).errors,['하루 과목 횟수']);
+  assert.equal(checkTimetable(v.model,invalid,{...result.options,rules:{...result.options.rules,subjectOncePerDay:false}}).ok,true);
+});
+test('rule IDs match Python and validation applies defaults and ignores retired IDs',async()=>{
+  const source=await readFile(new URL('../../../timetable-solver/tt_solver/validation.py',import.meta.url),'utf8');
+  const declaration=source.match(/^POLICY_RULE_IDS = \(([\s\S]*?)^\)/m)[1];
+  const ids=POLICY_RULES.map(rule=>rule.id);
+  assert.deepEqual(ids,[...declaration.matchAll(/'([^']+)'/g)].map(match=>match[1]));
+  const {model}=await json(new URL('small/input.json',root));
+  for(const rules of [null,[],true,'dailyMin',{dailyMin:0},{dailyMin:'false'},{dailyMin:null}]){
+    assert(validateModel(model,{rules}).errors.some(error=>error.startsWith('rules')));
+    assert(validateModel({...model,options:{rules}}).errors.some(error=>error.startsWith('rules')));
+  }
+  const v=validateModel({...model,options:{rules:{dailyMin:false,retired:'ignored'}}});
+  assert.deepEqual(v.errors,[]);
+  assert.deepEqual(v.options.rules,Object.fromEntries(ids.map(id=>[id,id!=='dailyMin'])));
+  assert.equal(validateModel(model).options.rules,undefined);
 });
 test('WASM solve, warm start, skipped stage zero, progress and cancellation',async()=>{
   const input=await json(new URL('small/input.json',root)),events=[];

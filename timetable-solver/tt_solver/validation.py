@@ -2,6 +2,11 @@
 from collections import Counter
 from copy import deepcopy
 
+POLICY_RULE_IDS = (
+    'leadFridayFirst', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
+    'subjectOncePerDay', 'artSplit', 'careerFridayFirst', 'dependents', 'blockTimeBan',
+)
+
 DEFAULT_OPTIONS = {
     'startLimit': 0,
     'weights': dict.fromkeys(('over4', 'run3', 'lunch', 'firstlast'), 1),
@@ -43,6 +48,15 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
             errors.append('options는 객체여야 합니다.')
             continue
         options.update(source)
+    if 'rules' in options:
+        rules = options['rules']
+        if not isinstance(rules, dict):
+            errors.append('rules는 객체여야 합니다.')
+        else:
+            options['rules'] = {rule: rules.get(rule, True) for rule in POLICY_RULE_IDS}
+            for rule, enabled in options['rules'].items():
+                if type(enabled) is not bool:
+                    errors.append(f'rules.{rule}: 불리언이어야 합니다.')
     for role in ('buja', 'gangsa'):
         if role in options:
             m[role] = options[role]

@@ -14,12 +14,13 @@ test('friendly controls serialize the existing solver option and run-setting for
     'input[name="gangsa"]:checked':values(['가상강사','다른강사']),
     '[data-gangsa-days]':[{dataset:{teacher:'가상강사'},value:'3'},{dataset:{teacher:'다른강사'},value:'0'},{dataset:{teacher:'선택 해제'},value:'2'}],
     '[data-pair] select':values(['과목 하나','', '과목 둘']),
+    '[data-policy-rule]':[{dataset:{policyRule:'leadFridayFirst'},value:'false'},{dataset:{policyRule:'dailyMin'},value:'true'}],
     '[data-dependent]':[dependent],
     '[data-block]':[block('2A',['1,2','4,7']),block('2A',['1,2','3,3']),block('',[])],
   };
   const numbers={over4:'0',run3:'3',lunch:'6',firstlast:'10',startLimit:'0',limit1:'1800',limit2:'600',limit3:'120',workers:'4'};
   const root={querySelectorAll:selector=>selections[selector],querySelector:selector=>({value:numbers[selector.slice(1)]})};
-  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
+  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],rules:{leadFridayFirst:false,dailyMin:true},weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
 });
 
 test('only CP-SAT runtimes ship, the server excludes browser solvers, and headers are scoped',async()=>{
@@ -28,6 +29,10 @@ test('only CP-SAT runtimes ship, the server excludes browser solvers, and header
   assert(files.includes('browser/cp-sat.js'));assert(!files.some(f=>/routing|mathopt|mp_solver|pdlp/.test(f)));
   assert.match(await readFile('dist/solver/lib/LICENSE-Apache-2.0.txt','utf8'),/Apache License/);
   assert.match(await readFile('dist/solver/lib/NOTICE.txt','utf8'),/or-tools-wasm 1\.0\.0/);
+  assert.match(await readFile('dist/solver.html','utf8'),/href="solver\/style\.css"><link rel="stylesheet" href="solver\/settings\.css"/);
+  for(const file of ['solver/settings.css','course-allocation/shared/timetable-rules.js']){
+    assert((await readFile('dist/'+file)).length>0,file);
+  }
   const headers=await readFile('dist/_headers','utf8');
   assert.equal((headers.match(/Cross-Origin-Opener-Policy/g)||[]).length,3);
   assert.match(headers,/\/solver\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp/);

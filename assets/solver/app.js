@@ -1,6 +1,7 @@
 import {exportSolverModel} from '../course-allocation/shared/timetable-model.js';
 import {DEFAULT_OPTIONS,validateModel,validateWarmStart} from '../course-allocation/shared/timetable-cpsat.js';
 import {checkTimetable} from '../course-allocation/shared/timetable-checker.js';
+import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES} from '../course-allocation/shared/timetable-rules.js';
 import {teacherRows,makeWorkbook} from './excel.js';
 import {storedResult} from './storage.js';
 
@@ -10,14 +11,15 @@ export function readControlOptions(root){
   const buja=all('input[name="buja"]:checked').map(el=>el.value),gangsa=all('input[name="gangsa"]:checked').map(el=>el.value);
   const gangsaDayCount=Object.fromEntries(all('[data-gangsa-days]').filter(el=>gangsa.includes(el.dataset.teacher)&&Number(el.value)>0).map(el=>[el.dataset.teacher,Number(el.value)]));
   const pairAllowList=all('[data-pair] select').map(el=>el.value).filter(Boolean);
+  const rules=Object.fromEntries(all('[data-policy-rule]').map(el=>[el.dataset.policyRule,el.value==='true']));
   const dependents=all('[data-dependent]').map(row=>({subject:row.querySelector('select').value,follows:all('input:checked',row).map(el=>el.value)})).filter(row=>row.subject);
   const blocks=new Map();
   for(const row of all('[data-block]')){
     const block=row.querySelector('select').value;if(!block)continue;
     if(!blocks.has(block))blocks.set(block,new Map());
-    for(const cell of all('input:checked:not(:disabled)',row))blocks.get(block).set(cell.value,cell.value.split(',').map(Number));
+    for(const cell of all('input:checked:not([data-unavailable])',row))blocks.get(block).set(cell.value,cell.value.split(',').map(Number));
   }
-  return {buja,gangsa,weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan:Object.fromEntries([...blocks].map(([block,cells])=>[block,[...cells.values()]])),startLimit:Number(root.querySelector('#startLimit').value)};
+  return {buja,gangsa,rules,weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan:Object.fromEntries([...blocks].map(([block,cells])=>[block,[...cells.values()]])),startLimit:Number(root.querySelector('#startLimit').value)};
 }
 export function readRunSettings(root){
   return {options:readControlOptions(root),limits:[1,2,3].map(i=>Number(root.querySelector('#limit'+i).value)),workers:Number(root.querySelector('#workers').value)};
@@ -29,6 +31,41 @@ let model=null,result=null,saved=null,warm=null,worker=null,wake=null,loading=fa
 let summaryModel=null,issueCounts={errors:0,warnings:0};
 const drafts=new Map();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function buildSettingsPanels(){
+  for(const {id,name} of RULE_CATEGORIES){
+    const panel=document.createElement('details');
+    panel.className='settings-panel';panel.dataset.settingsPanel=id;
+    panel.innerHTML=`<summary>${name}<span class="settings-summary" id="summary-${id}"></span></summary><div class="settings-body"></div>`;
+    const body=panel.lastElementChild,template=$('settings-'+id);
+    if(template)body.append(template.content.cloneNode(true));
+    if(id==='required')body.innerHTML='<ul>'+REQUIRED_RULES.map(name=>`<li>${name}</li>`).join('')+'</ul>';
+    const list=body.querySelector('[data-policy-rules]')??body;
+    for(const rule of POLICY_RULES.filter(rule=>rule.category===id)){
+      list.insertAdjacentHTML('beforeend',`<div class="settings-rule"><div class="settings-rule-control">
+        <div><label for="rule-${rule.id}">${rule.name}</label><p class="hint" id="rule-help-${rule.id}">${rule.description}</p></div>
+        <select id="rule-${rule.id}" data-policy-rule="${rule.id}" aria-describedby="rule-help-${rule.id}"><option value="true">사용</option><option value="false">사용 안 함</option></select>
+      </div></div>`);
+      const settings=$('settings-'+rule.id);
+      if(settings)list.lastElementChild.append(settings.content.cloneNode(true));
+    }
+    $('settings-panels').append(panel);
+  }
+  $('summary-required').textContent=`${REQUIRED_RULES.length}개 항상 적용`;
+}
+function settingsSummaries(){
+  const selected=role=>document.querySelectorAll(`input[name="${role}"]:checked`).length;
+  $('summary-roles').textContent=`부장 ${selected('buja')}명 · 강사 ${selected('gangsa')}명`;
+  for(const id of ['work','placement']){
+    const controls=$('summary-'+id).closest('details').querySelectorAll('[data-policy-rule]');
+    $('summary-'+id).textContent=`${controls.length}개 중 ${[...controls].filter(el=>el.value==='true').length}개 사용`;
+  }
+  $('summary-weights').replaceChildren(...weights.map(id=>{
+    const select=$(id),item=document.createElement('span');
+    item.className='settings-weight';
+    item.textContent=select.labels[0].firstChild.textContent+' '+select.selectedOptions[0].textContent;
+    return item;
+  }));
+}
 function message(s){$('message').textContent=s;}
 function update(){
   $('run').disabled=!model||!!worker||loading||fileReading||!crossOriginIsolated;
@@ -62,12 +99,13 @@ function blockRow(block='',cells=[]){
 }
 function apply(o){
   $('buja').innerHTML=teacherChoices('buja',o.buja??[]);$('gangsa').innerHTML=teacherChoices('gangsa',o.gangsa??[]);gangsaDays(o);
+  for(const rule of POLICY_RULES)$('rule-'+rule.id).value=String(o.rules?.[rule.id]??rule.default);
   $('pairAllowList').innerHTML=(o.pairAllowList??[]).map(pairRow).join('');
   $('dependents').innerHTML=(o.dependents??[]).map(dependentRow).join('');
   $('blockTimeBan').innerHTML=Object.entries(o.blockTimeBan??{}).map(([block,cells])=>blockRow(block,cells)).join('');
   for(const k of weights){const current=o.weights?.[k]??1,choices=[[0,'없음'],[1,'약함'],[3,'보통'],[6,'강함'],[10,'매우 강함']];if(!choices.some(([v])=>v===current))choices.push([current,'불러온 값']);$(k).innerHTML=choices.map(([v,label])=>`<option value="${v}" ${v===current?'selected':''}>${label} (${v})</option>`).join('');}
   if(o.startLimit!==undefined)$('startLimit').value=o.startLimit;
-  filterTeachers();renderStats();
+  filterTeachers();renderStats();settingsSummaries();
 }
 function renderStats(){
   if(!summaryModel)return;const m=summaryModel,total=rows=>rows.reduce((n,r)=>n+r.hours,0),blocks=g=>[...new Map(m.blocks.filter(r=>r.grade===g).map(r=>[r.block,r.blockLen])).values()];
@@ -93,7 +131,7 @@ function restoreDraft(){
   try{draft=JSON.parse(sessionStorage.getItem('timetable.solver.settings:'+model.source.term))??draft;}catch{}
   if(draft?.options){
     const checked=validateModel(model,draft.options,draft.limits);
-    if(!checked.errors.length&&Array.isArray(draft.limits)&&draft.limits.length===3&&Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32){apply(draft.options);draft.limits.forEach((n,i)=>$('limit'+(i+1)).value=n);$('workers').value=draft.workers;$('draft-status').textContent='보관한 설정을 복원했습니다.';}
+    if(!checked.errors.length&&Array.isArray(draft.limits)&&draft.limits.length===3&&Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32){apply(checked.options);draft.limits.forEach((n,i)=>$('limit'+(i+1)).value=n);$('workers').value=draft.workers;$('draft-status').textContent='보관한 설정을 복원했습니다.';}
     else $('draft-status').textContent='이전 설정이 현재 배당과 다릅니다. 현재 배당의 기본값을 표시합니다.';
   }
   presetSummary();
@@ -149,6 +187,7 @@ $('login').onsubmit=async event=>{
 };
 $('logout').onclick=async()=>{if(worker)stop('계산을 취소했습니다.');try{await TTApi.request('logout',{role:'admin'});showLogin('로그아웃했습니다.');}catch(e){message(e.message);}};
 $('reload').onclick=load;
+buildSettingsPanels();
 $('buja-search').oninput=filterTeachers;
 $('preset').onchange=()=>{if(presets[$('preset').value])timeIds.forEach((k,i)=>$(k).value=presets[$('preset').value][i]);presetSummary();persist();};
 $('form').addEventListener('input',event=>{
@@ -158,6 +197,7 @@ $('form').addEventListener('input',event=>{
 $('form').addEventListener('change',event=>{
   if(event.target.name==='gangsa'){gangsaDays(readControlOptions(document));update();}
   if(event.target.name==='buja'||event.target.name==='gangsa')renderStats();
+  if(event.target.matches('[data-policy-rule],.weight-grid select,input[name="buja"],input[name="gangsa"]'))settingsSummaries();
   if(event.target.type!=='file')persist();
 });
 $('form').addEventListener('click',event=>{
@@ -186,7 +226,7 @@ $('settings').onchange=async()=>{
     const imported={...current,...s,weights:{...current.weights,...Object.fromEntries(Object.entries(s.weights??{}).map(([k,v])=>[k,Number(v)]))},...(s.pairAllow?{pairAllowList:s.pairAllow}:{}),...(s.bujaList?{buja:s.bujaList}:{}),...(s.gangsaList?{gangsa:s.gangsaList}:{}),...(s.gangsaDayCount?{gangsaDayCount:Object.fromEntries(Object.entries(s.gangsaDayCount).filter(([,n])=>Number(n)>0).map(([t,n])=>[t,Number(n)]))}:{})};
     const limits=s.limits??[1,2,3].map(i=>Number($('limit'+i).value)),checked=validateModel(model,imported,limits);
     if(checked.errors.length)throw Error(checked.errors.join(' · '));
-    apply(imported);limits.forEach((n,i)=>$('limit'+(i+1)).value=n);presetSummary();persist();message('설정을 불러왔습니다.');
+    apply(checked.options);limits.forEach((n,i)=>$('limit'+(i+1)).value=n);presetSummary();persist();message('설정을 불러왔습니다.');
   }catch(e){message(e.message);}finally{fileReading=false;update();}
 };
 function stages(items){

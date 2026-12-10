@@ -10,6 +10,7 @@ def chains(length):
 
 def check(model, result, options):
     errors = []
+    rules = options.get('rules', {})
     def require(ok, message):
         if not ok:
             errors.append(message)
@@ -28,7 +29,8 @@ def check(model, result, options):
             seen_slot.add((g,bc,si))
             slot_by[g,bc].append((d,p))
             grade_block[g,d,p] += 1
-            require([d,p] not in options.get('blockTimeBan', {}).get(bc, []), '블록 금지 칸')
+            if rules.get('blockTimeBan', True):
+                require([d,p] not in options.get('blockTimeBan', {}).get(bc, []), '블록 금지 칸')
         except (KeyError, TypeError):
             errors.append('블록 슬롯 형식 오류')
     for key, n in lengths.items():
@@ -59,10 +61,11 @@ def check(model, result, options):
                     moving.add((g,r['sub'],d,p))
                 else:
                     cls_cells[g,r['cls'],d,p] += 1
-                    groups[g,r['cls'],r['sub'],t,bool(original.get('art'))].append((d,p))
-                    if t in options.get('buja', model['buja']) and '진로' not in r['sub']:
+                    art = bool(original.get('art')) and rules.get('artSplit', True)
+                    groups[g,r['cls'],r['sub'],t,art].append((d,p))
+                    if rules.get('leadFridayFirst', True) and t in options.get('buja', model['buja']) and '진로' not in r['sub']:
                         require((d,p) != (4,1), '부장 금1')
-                    if g == '3' and '진로' in r['sub']:
+                    if rules.get('careerFridayFirst', True) and g == '3' and '진로' in r['sub']:
                         require((d,p) == (4,1), '3학년 진로 금1')
             except (KeyError, TypeError, ValueError):
                 errors.append('결과 행 형식/rowId 오류')
@@ -81,15 +84,16 @@ def check(model, result, options):
         if art:
             pairs = sum((d,p+1) in cells for d,p in cells if p != 4 and p+1 in PBD[d])
             require(max(daily.values(), default=0) <= 2 and pairs == 1, '미술 2+1 연강')
-        elif t not in gangsa:
+        elif rules.get('subjectOncePerDay', True) and t not in gangsa:
             allow = sub in options.get('pairAllowList', [])
             require(max(daily.values(), default=0) <= (2 if allow else 1), '하루 과목 횟수')
             if allow:
                 require(all(d != e or abs(p-q) >= 3 for i,(d,p) in enumerate(cells) for e,q in cells[i+1:]), '하루 2회 교시 차이 3 이상')
-    for dep in options.get('dependents', []):
-        for g,sub,d,p in moving:
-            if sub == dep['subject']:
-                require(not any((g,follow,d,p) in moving for follow in dep['follows']), '종속 과목 중복')
+    if rules.get('dependents', True):
+        for dep in options.get('dependents', []):
+            for g,sub,d,p in moving:
+                if sub == dep['subject']:
+                    require(not any((g,follow,d,p) in moving for follow in dep['follows']), '종속 과목 중복')
     scores = {}
     for t in model['teachers']:
         actual = {(d,rt) for name,d,rt in occupancy if name == t}
@@ -99,14 +103,18 @@ def check(model, result, options):
             continue
         first = sum((d,1) in actual for d in (1,2,3,4))
         last = sum((d,8) in actual for d in (0,1,3,4))
-        require(2 <= first <= 3 and 2 <= last <= 3, '일반교사 1·7교시 일수')
+        if rules.get('firstLastDays', True):
+            require(2 <= first <= 3 and 2 <= last <= 3, '일반교사 1·7교시 일수')
         candidates = {(d,RT[r['grade']][p]) for r in model['blocks']+model['bans'] if r['teacher'] == t for d,p in CELLS}
         daily = [sum(day == d for day,rt in actual) for d in range(5)]
         for d, maximum in enumerate((4,5,3,5,5)):
             if any(day == d for day,rt in candidates):
-                require(2 <= daily[d] <= maximum, '일반교사 요일별 시수')
-            require(not ((d,4) in actual and (d,5) in actual), '점심 보장')
-            require(not any(all((d,rt) in actual for rt in ch) for ch in chains(4)), '최대 3연강')
+                require((not rules.get('dailyMin', True) or 2 <= daily[d]) and
+                        (not rules.get('dailyMax', True) or daily[d] <= maximum), '일반교사 요일별 시수')
+            if rules.get('lunchBreak', True):
+                require(not ((d,4) in actual and (d,5) in actual), '점심 보장')
+            if rules.get('maxRun3', True):
+                require(not any(all((d,rt) in actual for rt in ch) for ch in chains(4)), '최대 3연강')
         lunches = sum(((d,4) in actual and (d,6) in actual) or ((d,3) in actual and (d,5) in actual) for d in range(5))
         runs = sum(all((d,rt) in actual for rt in ch) for d in range(5) for ch in chains(3))
         step = lambda n: 0 if n == 0 else 2**(min(n,5)-1)

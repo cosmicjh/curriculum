@@ -38,6 +38,18 @@ def cases():
     m['bans'][9]['subject']=m['bans'][11]['subject']='분리'
     yield 'normal-pair',m,{'pairAllowList':['분리'],'weights':{'over4':-2,'lunch':3,'run3':2,'firstlast':4}}
 
+    m=copy.deepcopy(base)
+    m['teachers']+=['가상강사2','가상교사'];m['gangsa'].append('가상강사2');m['buja']=['가상강사']
+    m['classes']={'3':1}
+    m['blocks']=[dict(m['blocks'][0],grade='3',block='3A',blockLen=1,div='3A1',subject='주과목',hours=1),
+                 dict(m['blocks'][0],grade='3',block='3A',blockLen=1,div='3A2',subject='후속',teacher='가상강사2',hours=1)]
+    m['bans']=[dict(r,grade='3',hours=26 if i==0 else 3,teacher='가상강사' if i==0 else '가상교사') for i,r in enumerate(full['bans'])]
+    m['bans'].append(dict(grade='3',cls='1',subject='진로',teacher='가상강사',hours=1))
+    yield 'rules-off',m,{
+        'rules':dict.fromkeys(('leadFridayFirst','firstLastDays','dailyMin','artSplit','careerFridayFirst','dependents','blockTimeBan'),False),
+        'blockTimeBan':{'3A':[list(cell) for cell in CELLS]}, 'dependents':[{'subject':'주과목','follows':['후속']}],
+    }
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -47,7 +59,8 @@ def export(raw, overrides, target, name, previous=None):
     strict={}; best_placed=sum(r['hours'] for r in m['bans']); best_max=0
     result=None
     for stage in ('0','1','2','2.5'):
-        v=engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],daily_min=stage!='0')
+        v=engine.build(m,o['pairAllowList'],o['gangsaDayCount'],o['blockTimeBan'],o['dependents'],
+                       daily_min=stage!='0',rules=o.get('rules'))
         cm,slot,blocks,sb,y,bu,place,total,placed=v
         pen=None
         if stage in ('0','1'):
