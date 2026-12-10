@@ -24,7 +24,7 @@ def check(model, result, options):
     lead_cells = set(map(tuple, lead['cells']))
     fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
     split = options.get('splitSubjects')
-    available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()}
+    available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()} if rules.get('teacherAvailability', True) else {}
     maxima = options.get('dailyMax', defaults['dailyMax'])
     endpoints = first_last_periods(by_day, options.get('firstLastDays', defaults['firstLastDays']))
     join_lunch = not rules.get('lunchBreak', True)
@@ -74,7 +74,7 @@ def check(model, result, options):
                     errors.append('수업 시간 범위')
                     continue
                 rt = RT[g][p]
-                if rules.get('teacherAvailability', True) and t in available:
+                if t in available:
                     require((d,p) in available[t], '교사별 배치 가능 칸')
                 occupancy[t,d,rt] += 1
                 hours[r['rowId']] += 1
@@ -126,18 +126,19 @@ def check(model, result, options):
             limit = options.get('gangsaDayCount', {}).get(t,5)
             require(len({d for d,rt in actual}) <= limit, '강사 출근일수 상한')
             continue
+        restricted = t in available
         candidates = {(d,RT[r['grade']][p]) for r in model['blocks']+model['bans'] if r['teacher'] == t for d,p in calendar}
         endpoint_score = 0
         for _,days,rt,(minimum,maximum) in endpoints:
             n = sum((d,rt) in actual for d in days)
-            if rules.get('firstLastDays', True):
+            if not restricted and rules.get('firstLastDays', True):
                 require(minimum <= n <= maximum, '일반교사 1·7교시 일수')
             if any((d,rt) in candidates for d in days):
                 endpoint_score += n-minimum
         daily = [sum(day == d for day,rt in actual) for d in range(5)]
         for d, maximum in enumerate(maxima):
             if any(day == d for day,rt in candidates):
-                require((not rules.get('dailyMin', True) or options.get('dailyMin', defaults['dailyMin']) <= daily[d]) and
+                require((restricted or not rules.get('dailyMin', True) or options.get('dailyMin', defaults['dailyMin']) <= daily[d]) and
                         (not rules.get('dailyMax', True) or daily[d] <= maximum), '일반교사 요일별 시수')
             if rules.get('lunchBreak', True):
                 require(not ((d,4) in actual and (d,5) in actual), '점심 보장')

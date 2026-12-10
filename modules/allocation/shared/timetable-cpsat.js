@@ -115,12 +115,13 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   const runs4=rules.maxRun3===false?[]:chains(4,rules.lunchBreak===false);
   for(const t of m.teachers){
     if(m.gangsa.includes(t))continue;
-    if(rules.firstLastDays!==false)for(const [tag,ds,rt,[min,max]] of firstLastPeriods(PBD,options.firstLastDays??FIRST_LAST)){
+    const restricted=Object.hasOwn(availability,t);
+    if(!restricted&&rules.firstLastDays!==false)for(const [tag,ds,rt,[min,max]] of firstLastPeriods(PBD,options.firstLastDays??FIRST_LAST)){
       const free=[];for(const d of ds){const has=get(occ,t,d,rt),f=cm.newBoolVar(`${tag}_${t}_${d}`);eq(has?sum([f,has]):f,1);free.push(f);}
       cm.add(E.from(sum(free)).ge(ds.length-max));le(sum(free),ds.length-min);
     }
     if(rules.dailyMax!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),(options.dailyMax??DAILY_MAX)[d]);}
-    if(dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(options.dailyMin??2));}
+    if(!restricted&&dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(options.dailyMin??2));}
     for(let d=0;d<5;d++)for(const ch of runs4){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
   }
   const units=[...banUnit.values()].flatMap(b=>b.units);
@@ -296,13 +297,9 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
     if(!object(available)||Object.entries(available).some(([t,cs])=>!m.teachers.includes(t)||!validCells(cs)))errors.push('교사별 배치 가능 칸은 등록 교사별 수업 칸 배열이어야 합니다.');
     else if(!draft&&options.rules?.teacherAvailability!==false)for(const [teacher,cells] of Object.entries(available))if(!cells.length&&totals.has(teacher))errors.push(teacher+': 배치 가능 칸이 수업 칸 안에 없습니다.');
     if(!errors.length&&!draft&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
-      const activeDays=new Set();
-      for(const teacher of totals.keys()){
-        if(m.gangsa.includes(teacher))continue;
-        const cells=options.rules?.teacherAvailability!==false&&Object.hasOwn(available,teacher)?available[teacher]:calendar;
-        for(const [day] of cells)activeDays.add(day);
-      }
-      for(const [d,day] of DAYS.entries())if(activeDays.has(d)&&minimum>maxima[d]){
+      const restricted=options.rules?.teacherAvailability===false?{}:available;
+      const hasApplicableTeacher=[...totals.keys()].some(t=>!m.gangsa.includes(t)&&!Object.hasOwn(restricted,t));
+      if(hasApplicableTeacher)for(const [d,day] of DAYS.entries())if(minimum>maxima[d]&&calendar.some(([dayIndex])=>dayIndex===d)){
         errors.push(day+'요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.');
       }
     }

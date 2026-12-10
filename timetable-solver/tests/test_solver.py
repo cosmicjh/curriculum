@@ -138,7 +138,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(check(model,result,explicit)['errors'],['지정 과목 2+1 연강'])
         self.assertTrue(check(model,result,dict(explicit,rules={'artSplit':False}))['ok'])
 
-    def test_daily_bounds_conflict_requires_a_regular_teacher_with_an_eligible_day(self):
+    def test_daily_conflict_requires_an_assigned_regular_teacher_without_active_availability(self):
         instructor=moving()
         daily_max=[1]*5
         self.normalized(instructor,{'dailyMax':daily_max})
@@ -154,6 +154,41 @@ class EngineTests(unittest.TestCase):
         restricted=dict(options,teacherAvailability={model['teachers'][0]:[[1,2]]})
         self.normalized(model,restricted)
         self.assertEqual(validate(model,dict(restricted,rules={'teacherAvailability':False}))[2],conflict)
+
+        another='다른 일반교사'
+        with_idle=dict(model,teachers=[*model['teachers'],another])
+        self.normalized(with_idle,restricted)
+        with_assigned=dict(with_idle,blocks=[*model['blocks'],dict(model['blocks'][0],teacher=another,div='2A2')])
+        self.assertEqual(validate(with_assigned,restricted)[2],conflict)
+
+    def test_availability_exempts_daily_minimum_and_first_last_limits_only(self):
+        teacher='가상교사'
+        raw=full_class()
+        raw['teachers'].append(teacher)
+        raw['bans'][0]['hours']=2
+        raw['bans'] += [dict(raw['bans'][0],subject=sub,teacher=teacher,hours=1) for sub in ('반수업 A','반수업 B')]
+        options=dict(calendar=[[0,1],[0,7],[1,1],[1,7]],dailyMin=2,dailyMax=[1,2,0,0,0],
+                     teacherAvailability={teacher:[[1,1],[1,7]]},weights=dict(over4=-3,firstlast=7,lunch=4,run3=5))
+        model,o=self.normalized(raw,options)
+        result=solve(model,o,(5,5,5))
+        self.assertEqual(result['status'],'SUCCESS')
+        self.assertEqual(result['adoptedStage'],'2.5')
+        self.assertEqual(sorted((r['d'],r['p']) for r in result['BAN_PLACE'] if r['t']==teacher),[(1,1),(1,7)])
+        report=check(model,result,o)
+        self.assertEqual(report,dict(ok=True,status='검증 통과',errors=[],scores={teacher:-11}))
+        lo,hi=score_bounds(o['weights'],2,o)
+        self.assertLessEqual(lo,result['scores'][teacher])
+        self.assertLessEqual(result['scores'][teacher],hi)
+        self.assertEqual(check(model,result,dict(o,rules={'dailyMin':False,'firstLastDays':False})),report)
+        self.assertEqual(check(model,result,dict(o,rules={'teacherAvailability':False}))['errors'],
+                         ['일반교사 1·7교시 일수','일반교사 요일별 시수'])
+        low_max=dict(o,dailyMax=[1,1,0,0,0])
+        self.assertIn('일반교사 요일별 시수',check(model,result,low_max)['errors'])
+        self.assertEqual(solve(model,low_max,(5,0,0))['status'],'INFEASIBLE')
+        for rule in ('dailyMin','firstLastDays'):
+            with self.subTest(disabled_rule=rule):
+                _,strict=self.normalized(raw,dict(options,dailyMax=[2,2,0,0,0],rules={'teacherAvailability':False,rule:False}))
+                self.assertEqual(solve(model,strict,(5,0,0))['status'],'INFEASIBLE')
 
     def test_out_of_calendar_rows_rejected_and_excluded_from_counts(self):
         folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')

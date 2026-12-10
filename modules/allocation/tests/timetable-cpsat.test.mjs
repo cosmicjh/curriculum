@@ -136,7 +136,7 @@ test('checker requires three placed lessons only for an enabled explicit split s
   assert.equal(checkTimetable(model,result,{...explicit,rules:{artSplit:false}}).ok,true);
 });
 
-test('daily limit conflicts require a regular teacher with an eligible day',async()=>{
+test('daily limit conflicts require an assigned regular teacher without active availability',async()=>{
   const {model:instructor}=await json(new URL('small/input.json',root));
   const dailyMax=[1,1,1,1,1];
   assert.deepEqual(validateModel(instructor,{dailyMax}).errors,[]);
@@ -150,6 +150,37 @@ test('daily limit conflicts require a regular teacher with an eligible day',asyn
   const restricted={...options,teacherAvailability:{[model.teachers[0]]:[[1,2]]}};
   assert.deepEqual(validateModel(model,restricted).errors,[]);
   assert.deepEqual(validateModel(model,{...restricted,rules:{teacherAvailability:false}}).errors,conflict);
+  const another='다른 일반교사',withIdle={...model,teachers:[...model.teachers,another]};
+  assert.deepEqual(validateModel(withIdle,restricted).errors,[]);
+  const withAssigned={...withIdle,blocks:[...withIdle.blocks,{...withIdle.blocks[0],teacher:another,div:'2A2'}]};
+  assert.deepEqual(validateModel(withAssigned,restricted).errors,conflict);
+});
+
+test('availability exempts that teacher from daily minimum and first/last limits only',async()=>{
+  const teacher='가상교사',instructor='가상강사';
+  const ban=(subject,name,hours)=>({grade:'1',cls:'1',subject,teacher:name,hours});
+  const raw={...params.model,teachers:[teacher,instructor],buja:[],gangsa:[instructor],classes:{1:1},blocks:[],
+    bans:[ban('반수업 A',teacher,1),ban('반수업 B',teacher,1),ban('강사 수업',instructor,2)]};
+  const options={calendar:[[0,1],[0,7],[1,1],[1,7]],dailyMin:2,dailyMax:[1,2,0,0,0],
+    teacherAvailability:{[teacher]:[[1,1],[1,7]]},weights:{over4:-3,firstlast:7,lunch:4,run3:5}};
+  const {model,errors}=validateModel(raw,options);assert.deepEqual(errors,[]);
+  const result=await solveTimetable(raw,options,api,{limits:[5,5,5],workers:1});
+  assert.equal(result.status,'SUCCESS');
+  assert.equal(result.adoptedStage,'2.5');
+  assert.deepEqual(result.BAN_PLACE.filter(r=>r.t===teacher).map(r=>[r.d,r.p]).sort(),[[1,1],[1,7]]);
+  assert.deepEqual(result.checker,{ok:true,status:'검증 통과',errors:[],scores:{[teacher]:-11}});
+  const [lo,hi]=scoreBounds(options.weights,2,options);
+  assert.ok(lo<=result.scores[teacher]&&result.scores[teacher]<=hi);
+  assert.deepEqual(checkTimetable(model,result,{...options,rules:{dailyMin:false,firstLastDays:false}}),result.checker);
+  assert.deepEqual(checkTimetable(model,result,{...options,rules:{teacherAvailability:false}}).errors,
+    ['일반교사 1·7교시 일수','일반교사 요일별 시수']);
+  const lowMax={...options,dailyMax:[1,1,0,0,0]};
+  assert.ok(checkTimetable(model,result,lowMax).errors.includes('일반교사 요일별 시수'));
+  assert.equal((await solveTimetable(raw,lowMax,api,{limits:[5,0,0],workers:1})).status,'INFEASIBLE');
+  for(const rule of ['dailyMin','firstLastDays']){
+    const strict={...options,dailyMax:[2,2,0,0,0],rules:{teacherAvailability:false,[rule]:false}};
+    assert.equal((await solveTimetable(raw,strict,api,{limits:[5,0,0],workers:1})).status,'INFEASIBLE',rule);
+  }
 });
 
 test('out-of-calendar result rows are rejected and excluded from checker counts',async()=>{

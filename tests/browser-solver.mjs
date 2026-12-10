@@ -67,6 +67,8 @@ try{
   assert.match(await page.locator('#issues').innerText(),/주간 합 31, 30이어야/);
   await calendar.getByLabel('수업 칸 월 1교시',{exact:true}).check();
   await page.locator('#summary-work').click();
+  assert.match(await page.locator('[data-settings-panel="work"] > .settings-body > .hint').innerText(),
+    /배치 가능 칸이 적용된 교사는 하루 최소 시수와 1·7교시 일수에서 제외/);
   await page.getByLabel('1교시 최소',{exact:true}).selectOption('1');
   await page.getByLabel('수 최대',{exact:true}).selectOption('4');
   await page.locator('button[data-add="teacher"]').click();

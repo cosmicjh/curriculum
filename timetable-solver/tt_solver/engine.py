@@ -255,8 +255,9 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     runs4 = _chains(4, not rules.get('lunchBreak', True)) if rules.get('maxRun3', True) else []
     for t in m['teachers']:
         if t in gangsa: continue   # 강사는 출근일수만 적용, 나머지 제약 전부 면제
-        # 1교시·7교시 각각 수업일 2~3일, 즉 비는 날 1~2일.
-        if rules.get('firstLastDays', True):
+        restricted = t in available
+        # 1교시·7교시별 수업일 수 범위
+        if not restricted and rules.get('firstLastDays', True):
             for tag, days, rt, (minimum,maximum) in first_last_periods(by_day, options.get('firstLastDays', FIRST_LAST)):
                 free=[]
                 for d in days:
@@ -271,12 +272,12 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
                 daily=[occ_t[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ_t]
                 if daily:
                     cm.Add(sum(daily) <= options.get('dailyMax', DAILY_MAX)[d])
-        # 제약3-b: 강사 제외 교사는 매일 수업(주5일), 그리고 매일 2시간 이상 (월2~4 화2~5 수2~3 목2~5 금2~5)
-        if daily_min and rules.get('dailyMin', True):
+        # 수업 칸이 있는 요일마다 하루 최소 시수 적용
+        if not restricted and daily_min and rules.get('dailyMin', True):
             for d in range(5):
                 daily=[occ_t[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ_t]
                 if daily:
-                    cm.Add(sum(daily) >= options.get('dailyMin', 2))   # 매일 2시간 이상 (0시간=쉬는 날 금지)
+                    cm.Add(sum(daily) >= options.get('dailyMin', 2))
         # 제약4: 교사가 점유한 실시간 4개가 연속이면 금지.
         for d in range(5):
             for ch in runs4:

@@ -225,12 +225,12 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
                     if not cells and teacher in totals:
                         errors.append(f'{teacher}: 배치 가능 칸이 수업 칸 안에 없습니다.')
         if not errors and rules.get('dailyMin', True) and rules.get('dailyMax', True):
-            restrictions = available if rules.get('teacherAvailability', True) else {}
-            active_days = {d for teacher in totals if teacher not in m['gangsa']
-                           for d,p in restrictions.get(teacher, calendar)}
-            for d,day in enumerate(DAYS):
-                if d in active_days and minimum > maxima[d]:
-                    errors.append(f'{day}요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.')
+            restricted = available if rules.get('teacherAvailability', True) else {}
+            if any(teacher not in m['gangsa'] and teacher not in restricted for teacher in totals):
+                active_days = {d for d,p in calendar}
+                for d,day in enumerate(DAYS):
+                    if d in active_days and minimum > maxima[d]:
+                        errors.append(f'{day}요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.')
     classes = m.get('classes')
     if classes is not None:
         if not isinstance(classes, dict) or any(g not in ('1', '2', '3') or type(n) is not int or not 0 <= n <= 100 for g, n in classes.items()):

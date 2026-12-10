@@ -13,7 +13,7 @@ export function checkTimetable(model,result,options=result.options??model.option
   const rules=options.rules??{},CELLS=options.calendar??DEFAULT_CALENDAR,PBD=calendarDays(CELLS);
   const valid=(d,p)=>Number.isInteger(d)&&Number.isInteger(p)&&!!PBD[d]?.includes(p);
   const defaults=parameterDefaults(model,CELLS),lead=options.leadExclusion??defaults.leadExclusion,fixed=options.fixedPlacements??defaults.fixedPlacements;
-  const availability=options.teacherAvailability??{},maxima=options.dailyMax??defaults.dailyMax;
+  const availability=rules.teacherAvailability===false?{}:options.teacherAvailability??{},maxima=options.dailyMax??defaults.dailyMax;
   const endpoints=firstLastPeriods(PBD,options.firstLastDays??defaults.firstLastDays);
   const runs3=pairs(3,rules.lunchBreak===false),runs4=rules.maxRun3===false?[]:pairs(4,rules.lunchBreak===false);
   for(const kind of ['blocks','bans'])model[kind].forEach((r,i)=>source.set(r.rowId??`${kind}:${i}`,[kind,r]));
@@ -40,7 +40,7 @@ export function checkTimetable(model,result,options=result.options??model.option
       const {d,p,g,t}=r;
       if(!valid(d,p)){errors.add('수업 시간 범위');continue;}
       if(!RT[g]?.[p])throw Error();
-      if(rules.teacherAvailability!==false&&Object.hasOwn(availability,t))require(hasCell(availability[t],d,p),'교사별 배치 가능 칸');
+      if(Object.hasOwn(availability,t))require(hasCell(availability[t],d,p),'교사별 배치 가능 칸');
       inc(occupancy,t,d,RT[g][p]);inc(hours,r.rowId);
       if(kind==='blocks'){
         require((slotBy.get(key(g,r.block))??[]).some(c=>key(...c)===key(d,p)),'이동수업과 블록 슬롯 불일치');
@@ -71,15 +71,16 @@ export function checkTimetable(model,result,options=result.options??model.option
   for(const t of model.teachers){
     const actual=new Set([...occupancy.keys()].map(JSON.parse).filter(([name])=>name===t).map(([,d,rt])=>key(d,rt))),has=(d,rt)=>actual.has(key(d,rt));
     if(gangsa.has(t)){require(new Set([...actual].map(k=>JSON.parse(k)[0])).size<=(options.gangsaDayCount?.[t]??5),'강사 출근일수 상한');continue;}
+    const restricted=Object.hasOwn(availability,t);
     const candidates=new Set([...model.blocks,...model.bans].filter(r=>r.teacher===t).flatMap(r=>CELLS.map(([d,p])=>key(d,RT[r.grade][p]))));
     const endpointCounts=endpoints.map(([,days,rt,[min,max]])=>{
       const n=days.filter(d=>has(d,rt)).length;
-      if(rules.firstLastDays!==false)require(min<=n&&n<=max,'일반교사 1·7교시 일수');
+      if(!restricted&&rules.firstLastDays!==false)require(min<=n&&n<=max,'일반교사 1·7교시 일수');
       return days.some(d=>candidates.has(key(d,rt)))?n-min:0;
     });
     const daily=Array.from({length:5},(_,d)=>[...actual].map(JSON.parse).filter(([e])=>d===e).length);
     for(let d=0;d<5;d++){
-      if([...candidates].some(k=>JSON.parse(k)[0]===d))require((rules.dailyMin===false||daily[d]>=(options.dailyMin??defaults.dailyMin))&&(rules.dailyMax===false||daily[d]<=maxima[d]),'일반교사 요일별 시수');
+      if([...candidates].some(k=>JSON.parse(k)[0]===d))require((restricted||rules.dailyMin===false||daily[d]>=(options.dailyMin??defaults.dailyMin))&&(rules.dailyMax===false||daily[d]<=maxima[d]),'일반교사 요일별 시수');
       if(rules.lunchBreak!==false)require(!(has(d,4)&&has(d,5)),'점심 보장');
       require(!runs4.some(ch=>ch.every(rt=>has(d,rt))),'최대 3연강');
     }
