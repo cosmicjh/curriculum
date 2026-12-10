@@ -64,6 +64,50 @@ class EngineTests(unittest.TestCase):
         status=s.Solve(cm)
         return m,o,s,status,values
 
+    def test_rule_parameter_fixture_checks_and_validation(self):
+        folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')
+        source=read_json(folder/'input.json')
+        m,o=self.normalized(source['model'],source['options'])
+        for case in read_json(folder/'rule-checks.json'):
+            with self.subTest(options=case['options']):
+                self.assertEqual(check(m,case['result'],dict(o, **case['options'])),case['expected'])
+        for case in read_json(folder/'validation.json'):
+            with self.subTest(options=case['options']):
+                self.assertEqual(validate(source['model'],dict(o, **case['options']))[2],case['errors'])
+        valid=read_json(folder/'checker.json')[0]['result']
+        bad=copy.deepcopy(valid)
+        bad['BAN_PLACE'][0].update(d=2,p=7)
+        self.assertIn('수업 시간 범위',check(m,bad,o)['errors'])
+        self.assertTrue(check(m,valid,o)['ok'])
+
+    def test_calendar_defaults_narrow_and_empty_fixed_placement_rejects(self):
+        m=full_class('3')
+        m['bans'][0].update(hours=29)
+        m['bans'].append(dict(m['bans'][0],subject='진로',hours=1))
+        calendar=[list(cell) for cell in CELLS if cell != (4,1)]
+        _,_,errors=validate(m,{'calendar':calendar})
+        self.assertEqual(errors,['3학년 진로: 고정 배치 칸이 수업 칸 안에 없습니다.'])
+        _,_,errors=validate(m,{'calendar':calendar,'fixedPlacements':[dict(grade='3',subject='진로',cells=[[2,1]])]})
+        self.assertEqual(errors,[])
+
+    def test_custom_calendar_result_and_excel(self):
+        folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')
+        source=read_json(folder/'input.json')
+        with tempfile.TemporaryDirectory() as directory:
+            result=run(source['model'],source['options'],directory,limits=(10,5,5))
+            self.assertEqual(result['status'],'SUCCESS',result['checker'])
+            self.assertEqual(result['options']['calendar'],source['options']['calendar'])
+            self.assertEqual(result['options']['dailyMax'],[3,3,2,3,3])
+            with open(Path(directory)/'result.xlsx','rb') as handle:
+                wb=openpyxl.load_workbook(io.BytesIO(handle.read()))
+            grid=wb['이동수업 배치표']
+            self.assertEqual(grid['F4'].value,'3A')
+            self.assertEqual(grid['D10'].fill.fgColor.rgb,'00EFEFEF')
+            self.assertNotEqual(grid['B4'].fill.fgColor.rgb,'00EFEFEF')
+            summary={row[0]:row[1] for row in wb['검증 요약'].values if len(row)>1}
+            self.assertEqual(json.loads(summary['옵션']),result['options'])
+            wb.close()
+
     def test_actual_fourth_period_separate_and_teacher_overlap(self):
         m=moving();m['blocks'][0]['blockLen']=1;m['blocks'][0]['hours']=1
         m['blocks'].append(dict(m['blocks'][0],grade='3',block='3A',div='3A1'))
@@ -295,6 +339,8 @@ class EngineTests(unittest.TestCase):
                     saved = read_json(out/'result.json')
                     self.assertEqual(saved['status'], 'SUCCESS')
                     self.assertEqual('rules' in saved['options'], included)
+                    for key in ('calendar','leadExclusion','firstLastDays','dailyMin','dailyMax','splitSubjects','fixedPlacements','teacherAvailability'):
+                        self.assertNotIn(key,saved['options'])
                     if included:
                         self.assertIs(saved['options']['rules']['dailyMin'], False)
 

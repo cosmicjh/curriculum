@@ -1,6 +1,6 @@
 """Soft decision-variable hints; imported placements are never constraints."""
 from collections import defaultdict
-from .calendar import CELLS
+from .calendar import calendar_cells
 
 
 def decisions(slot, y, ban_unit, include_bans=True):
@@ -23,7 +23,8 @@ def apply(cm, slot, y, ban_unit, values):
             cm.AddHint(var, values[name])
 
 
-def from_result(model, previous, slot, y, ban_unit):
+def from_result(model, previous, slot, y, ban_unit, options=None):
+    cells = set(calendar_cells(options or {}))
     hint, positions = {}, defaultdict(set)
     source_ids, matched_ids = set(), set()
     for kind, key in (('blocks', 'SEC_PLACE'), ('bans', 'BAN_PLACE')):
@@ -37,7 +38,7 @@ def from_result(model, previous, slot, y, ban_unit):
                 continue
             matched_ids.add(rid)
             d, p = row.get('d'), row.get('p')
-            if type(d) is int and type(p) is int and (d, p) in CELLS:
+            if type(d) is int and type(p) is int and (d, p) in cells:
                 positions[kind, current[rid]].add((d, p))
     block_cells = defaultdict(dict)
     matching_blocks = {(row['grade'], row['block']) for i, row in enumerate(model['blocks']) if ('blocks', i) in positions}
@@ -47,7 +48,7 @@ def from_result(model, previous, slot, y, ban_unit):
         g, bc, si, d, p = (row.get(k) for k in ('g', 'block', 'slot', 'd', 'p'))
         if not isinstance(g, str) or not isinstance(bc, str) or type(si) is not int:
             continue
-        if (g, bc) in matching_blocks and (g, bc, si) in slot and type(d) is int and type(p) is int and (d, p) in CELLS:
+        if (g, bc) in matching_blocks and (g, bc, si) in slot and type(d) is int and type(p) is int and (d, p) in cells:
             if (d, p) not in block_cells[g, bc].values():
                 block_cells[g, bc].setdefault(si, (d, p))
     # Older result files may have placements but no explicit block-slot array.

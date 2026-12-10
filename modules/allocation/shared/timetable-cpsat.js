@@ -1,11 +1,8 @@
 // CP-SAT is injected: the browser and Node load different runtime entry points.
 import {checkTimetable} from './timetable-checker.js';
-import {POLICY_RULES} from './timetable-rules.js';
+import {DEFAULT_CALENDAR,GRID,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
 
-export const PBD = [[2,3,4,5,6,7],[1,2,3,4,5,6,7],[1,2,3,4],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7]];
-export const RT = {'1':[0,1,2,3,4,6,7,8],'2':[0,1,2,3,4,6,7,8],'3':[0,1,2,3,5,6,7,8]};
-const CELLS=PBD.flatMap((ps,d)=>ps.map(p=>[d,p])), MAX=[4,5,3,5,5];
-const REAL=[[2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8],[1,2,3,4,5],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8]];
+export {PBD,RT} from './timetable-rules.js';
 const key=(...parts)=>JSON.stringify(parts);
 const group=(map,k,value)=>{if(!map.has(k))map.set(k,[]);map.get(k).push(value);};
 const entries=map=>[...map].map(([k,v])=>[JSON.parse(k),v]);
@@ -18,15 +15,19 @@ function chains(n,joinLunch){
   const extend=p=>{if(p.length===n){result.push(p);return;}for(let i=1;i<=8;i++)if(i>p.at(-1)&&adj.has(`${p.at(-1)},${i}`))extend([...p,i]);};
   for(let i=1;i<=8;i++)extend([i]);return result;
 }
-export function scoreBounds(weights={},hours=0){
-  // First/last each contribute -2 to 2, and stepCost caps any count at 16.
-  const a=Math.abs(weights.over4??1)*(hours+22)+Math.abs(weights.firstlast??1)*4+16*(Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
+export function scoreBounds(weights={},hours=0,options={}){
+  const dailyMax=options.dailyMax??DAILY_MAX, firstLast=options.firstLastDays??FIRST_LAST;
+  const firstLastSpan=firstLastPeriods(calendarDays(options.calendar),firstLast).reduce((n,[,days,,[min]])=>n+Math.max(min,days.length-min),0);
+  const a=Math.abs(weights.over4??1)*(hours+dailyMax.reduce((a,b)=>a+b,0))+Math.abs(weights.firstlast??1)*firstLastSpan+16*(Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
   return [-a,a];
 }
 
 export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   const {CpModel,LinearExpr:E}=api, cm=new CpModel(), sum=xs=>E.sum(xs);
-  const rules=options.rules??{};
+  const rules=options.rules??{},CELLS=options.calendar??DEFAULT_CALENDAR,PBD=calendarDays(CELLS),REAL=PBD.map(realPeriods);
+  const defaults=parameterDefaults(m,CELLS),lead=options.leadExclusion??defaults.leadExclusion,fixed=options.fixedPlacements??defaults.fixedPlacements;
+  const availability=rules.teacherAvailability===false?{}:options.teacherAvailability??{};
+  const available=(t,d,p)=>!Object.hasOwn(availability,t)||hasCell(availability[t],d,p);
   const eq=(a,b)=>cm.add(E.from(a).eq(b)), le=(a,b)=>cm.add(E.from(a).le(b));
   const blocks=new Map(),slot=new Map(),secs=new Map(),y=new Map(),place=new Map(),subj=new Map(),banUnit=new Map();
   for(const [i,b] of m.blocks.entries()){
@@ -50,6 +51,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
     for(const idxs of byds.values())for(let si=0;si<L;si++){const xs=idxs.map(i=>get(y,i,si));if(xs.length>1)le(sum(xs),1);}
     for(const row of rows)for(let si=0;si<L;si++)for(const [[d,p],sv] of entries(get(slot,g,bc,si))){
       const pl=cm.newBoolVar(`pb${row.i}_${si}_${d}_${p}`);cm.addMultiplicationEquality(pl,[get(y,row.i,si),sv]);
+      if(!available(row.teacher,d,p))eq(pl,0);
       group(place,key(row.teacher,d,RT[g][p]),pl);group(subj,key(g,row.subject,d,p),pl);
     }
   }
@@ -65,7 +67,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   }
   for(const [i,l] of m.bans.entries()){
     const units=[];for(let h=0;h<l.hours;h++){const v=cells(`u${i}_${h}`),placed=cm.newBoolVar(`pp${i}_${h}`);eq(sum(values(v)),placed);units.push({cells:v,placed});}
-    banUnit.set(i,{units,g:l.grade,cls:l.cls,sub:l.subject,t:l.teacher,art:!!l.art});
+    banUnit.set(i,{units,g:l.grade,cls:l.cls,sub:l.subject,t:l.teacher,art:options.splitSubjects?.includes(l.subject)??!!l.art});
   }
   const raw=()=>{
     const r=new Map([...place].map(([k,vs])=>[k,[...vs]]));
@@ -74,8 +76,9 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   for(const vs of raw().values())if(vs.length>1)le(sum(vs),1);
   const clsUnits=new Map();for(const bu of banUnit.values())for(const u of bu.units)group(clsUnits,key(bu.g,bu.cls),u);
   for(const [[g],units] of entries(clsUnits))for(const [d,p] of CELLS){const terms=[...units.map(u=>get(u.cells,d,p)),...(get(bycell,g,d,p)??[])];if(terms.length)eq(sum(terms),1);}
-  if(rules.leadFridayFirst!==false)for(const bu of banUnit.values())if(m.buja.includes(bu.t)&&!bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),0);
-  if(rules.careerFridayFirst!==false)for(const bu of banUnit.values())if(bu.g==='3'&&bu.sub.includes('진로'))for(const u of bu.units)eq(get(u.cells,4,1),1);
+  if(rules.leadFridayFirst!==false)for(const bu of banUnit.values())if(m.buja.includes(bu.t)&&!lead.exceptSubjects.includes(bu.sub))for(const u of bu.units)for(const [d,p] of lead.cells)eq(get(u.cells,d,p),0);
+  if(rules.careerFridayFirst!==false)for(const bu of banUnit.values())for(const {grade,subject,cells} of fixed)if(bu.g===grade&&bu.sub===subject)for(const u of bu.units)eq(sum(cells.map(([d,p])=>get(u.cells,d,p))),1);
+  for(const bu of banUnit.values())if(Object.hasOwn(availability,bu.t))for(const u of bu.units)for(const [d,p] of CELLS)if(!available(bu.t,d,p))eq(get(u.cells,d,p),0);
   const normal=new Map(),art=new Map();
   for(const [i,bu] of banUnit)group(bu.art&&rules.artSplit!==false?art:normal,key(bu.g,bu.cls,bu.sub,bu.t),i);
   if(rules.subjectOncePerDay!==false)for(const [[g,cls,sub,t],idxs] of entries(normal)){
@@ -112,16 +115,16 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   const runs4=rules.maxRun3===false?[]:chains(4,rules.lunchBreak===false);
   for(const t of m.teachers){
     if(m.gangsa.includes(t))continue;
-    if(rules.firstLastDays!==false)for(const [tag,ds,rt] of [['f1',[1,2,3,4],1],['f7',[0,1,3,4],8]]){
+    if(rules.firstLastDays!==false)for(const [tag,ds,rt,[min,max]] of firstLastPeriods(PBD,options.firstLastDays??FIRST_LAST)){
       const free=[];for(const d of ds){const has=get(occ,t,d,rt),f=cm.newBoolVar(`${tag}_${t}_${d}`);eq(has?sum([f,has]):f,1);free.push(f);}
-      cm.add(E.from(sum(free)).ge(1));le(sum(free),2);
+      cm.add(E.from(sum(free)).ge(ds.length-max));le(sum(free),ds.length-min);
     }
-    if(rules.dailyMax!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),MAX[d]);}
-    if(dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(2));}
+    if(rules.dailyMax!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)le(sum(daily),(options.dailyMax??DAILY_MAX)[d]);}
+    if(dailyMin&&rules.dailyMin!==false)for(let d=0;d<5;d++){const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);if(daily.length)cm.add(E.from(sum(daily)).ge(options.dailyMin??2));}
     for(let d=0;d<5;d++)for(const ch of runs4){const vs=ch.map(rt=>get(occ,t,d,rt)).filter(Boolean);if(vs.length===4)le(sum(vs),3);}
   }
   const units=[...banUnit.values()].flatMap(b=>b.units);
-  return {cm,slot,blocks,secs,y,banUnit,place,total:units.length,placed:sum(units.map(u=>u.placed)),api};
+  return {cm,slot,blocks,secs,y,banUnit,place,total:units.length,placed:sum(units.map(u=>u.placed)),api,byDay:PBD,options};
 }
 
 export function teacherOccupancy(b){
@@ -135,13 +138,13 @@ export function stepCost(cm,terms,tag,weight,api){
   return E.from(E.sum(ges)).times(weight);
 }
 export function discomfortTerms(b,occ,teachers,weights={},hours={},rules={}){
-  const {cm,api}=b,E=api.LinearExpr,w=k=>weights[k]??1,pen=new Map();
+  const {cm,api,options,byDay}=b,REAL=byDay.map(realPeriods),E=api.LinearExpr,w=k=>weights[k]??1,pen=new Map();
   const runs3=chains(3,rules.lunchBreak===false);
   const and=(v,xs)=>{cm.addBoolAnd(xs).onlyEnforceIf(v);cm.addBoolOr(xs.map(x=>x.not())).onlyEnforceIf(v.not());};
   for(const t of teachers){
     const terms=[];
-    for(let d=0;d<5;d++){const cnt=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean),n=cm.newIntVar(0,8,`n_${t}_${d}`);cm.add(n.eq(E.sum(cnt)));terms.push(n.minus(MAX[d]).times(w('over4')));}
-    for(const [ds,rt] of [[[1,2,3,4],1],[[0,1,3,4],8]]){const xs=ds.map(d=>get(occ,t,d,rt)).filter(Boolean);if(xs.length)terms.push(E.from(E.sum(xs)).minus(2).times(w('firstlast')));}
+    for(let d=0;d<5;d++){const cnt=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean),n=cm.newIntVar(0,8,`n_${t}_${d}`);cm.add(n.eq(E.sum(cnt)));terms.push(n.minus((options.dailyMax??DAILY_MAX)[d]).times(w('over4')));}
+    for(const [,ds,rt,[min]] of firstLastPeriods(byDay,options.firstLastDays??FIRST_LAST)){const xs=ds.map(d=>get(occ,t,d,rt)).filter(Boolean);if(xs.length)terms.push(E.from(E.sum(xs)).minus(min).times(w('firstlast')));}
     const lunches=[];
     for(let d=0;d<5;d++){
       const daily=[];for(const [tag,a,c] of [['A',4,6],['B',3,5]]){const xs=[get(occ,t,d,a),get(occ,t,d,c)];if(xs.every(Boolean)){const v=cm.newBoolVar(`lun${tag}_${t}_${d}`);and(v,xs);daily.push(v);}}
@@ -149,7 +152,7 @@ export function discomfortTerms(b,occ,teachers,weights={},hours={},rules={}){
     }terms.push(stepCost(cm,lunches,`lun_${t}`,w('lunch'),api));
     const runs=[];for(let d=0;d<5;d++)for(const ch of runs3){const xs=ch.map(rt=>get(occ,t,d,rt));if(xs.every(Boolean)){const v=cm.newBoolVar(`r3_${t}_${d}_${ch[0]}_${ch[2]}`);and(v,xs);runs.push(v);}}
     terms.push(stepCost(cm,runs,`run_${t}`,w('run3'),api));
-    const [lo,hi]=scoreBounds(weights,Object.hasOwn(hours,t)?hours[t]:0),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
+    const [lo,hi]=scoreBounds(weights,Object.hasOwn(hours,t)?hours[t]:0,options),v=cm.newIntVar(lo,hi,`pen_${t}`);cm.add(v.eq(E.sum(terms)));pen.set(t,v);
   }return pen;
 }
 
@@ -168,12 +171,12 @@ export function hintFromResult(m,previous,b){
   for(const [kind,k] of [['blocks','SEC_PLACE'],['bans','BAN_PLACE']]){
     const current=new Map(m[kind].map((r,i)=>[r.rowId,i]));
     for(const r of previous[k]??[]){if(!r||typeof r.rowId!=='string')continue;source.add(r.rowId);if(!current.has(r.rowId))continue;matched.add(r.rowId);
-      if(Number.isInteger(r.d)&&Number.isInteger(r.p)&&PBD[r.d]?.includes(r.p)){const k=key(kind,current.get(r.rowId));if(!positions.has(k))positions.set(k,new Set());positions.get(k).add(key(r.d,r.p));}
+      if(Number.isInteger(r.d)&&Number.isInteger(r.p)&&b.byDay[r.d]?.includes(r.p)){const k=key(kind,current.get(r.rowId));if(!positions.has(k))positions.set(k,new Set());positions.get(k).add(key(r.d,r.p));}
     }
   }
   const matching=new Set(m.blocks.filter((r,i)=>positions.has(key('blocks',i))).map(r=>key(r.grade,r.block))),bcells=new Map();
   const put=(g,bc,si,cell)=>{const k=key(g,bc);if(!bcells.has(k))bcells.set(k,new Map());const cells=bcells.get(k);if(!cells.has(si)&&![...cells.values()].includes(cell))cells.set(si,cell);};
-  for(const r of previous.blockSlots??[])if(r&&matching.has(key(r.g,r.block))&&Number.isInteger(r.slot)&&get(b.slot,r.g,r.block,r.slot)&&Number.isInteger(r.d)&&Number.isInteger(r.p)&&PBD[r.d]?.includes(r.p))put(r.g,r.block,r.slot,key(r.d,r.p));
+  for(const r of previous.blockSlots??[])if(r&&matching.has(key(r.g,r.block))&&Number.isInteger(r.slot)&&get(b.slot,r.g,r.block,r.slot)&&Number.isInteger(r.d)&&Number.isInteger(r.p)&&b.byDay[r.d]?.includes(r.p))put(r.g,r.block,r.slot,key(r.d,r.p));
   for(const k of matching){
     const [g,bc]=JSON.parse(k),cells=new Set(m.blocks.flatMap((r,i)=>r.grade===g&&r.block===bc?[...(positions.get(key('blocks',i))??[])]:[]));
     for(const cell of [...cells].sort()){const free=entries(b.slot).find(([[gg,bb,si]])=>gg===g&&bb===bc&&!bcells.get(k)?.has(si));if(free)put(g,bc,free[0][2],cell);}
@@ -198,7 +201,7 @@ export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=ne
   }else{
     b.cm.add(b.total?E.from(b.placed).eq(bestPlaced):bestPlaced===0);applyHint(b,hint);
     const teachers=m.teachers.filter(t=>!m.gangsa.includes(t)),hours=m.teacherTotal??{};
-    const bounds=teachers.map(t=>scoreBounds(options.weights,Object.hasOwn(hours,t)?hours[t]:0));
+    const bounds=teachers.map(t=>scoreBounds(options.weights,Object.hasOwn(hours,t)?hours[t]:0,options));
     b.pen=discomfortTerms(b,teacherOccupancy(b),teachers,options.weights,hours,options.rules);
     b.maxpen=b.cm.newIntVar(Math.min(...bounds.map(x=>x[0]),...(bounds.length?[]:[0])),Math.max(...bounds.map(x=>x[1]),...(bounds.length?[]:[0])),'maxpen');
     for(const v of b.pen.values())b.cm.add(b.maxpen.ge(v));
@@ -208,7 +211,7 @@ export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=ne
 }
 
 export const DEFAULT_OPTIONS={startLimit:0,weights:{over4:1,run3:1,lunch:1,firstlast:1},pairAllowList:[],gangsaDayCount:{},blockTimeBan:{},dependents:[{subject:'스포츠과학',follows:['음악감상과비평(2학년)','미술감상과비평(2학년)']},{subject:'공강(3학년)',follows:['운동과건강(3학년)']}]};
-export function validateModel(model,overrides={},limits=[1800,600,120]){
+export function validateModel(model,overrides={},limits=[1800,600,120],{draft=false}={}){
   const errors=[],object=v=>!!v&&typeof v==='object'&&!Array.isArray(v),integer=Number.isInteger,range=(v,a,b)=>integer(v)&&v>=a&&v<=b;
   if(!object(model))return {model:null,options:null,errors:['모델은 JSON 객체여야 합니다.']};
   const m=structuredClone(model);
@@ -234,7 +237,15 @@ export function validateModel(model,overrides={},limits=[1800,600,120]){
   if(!Array.isArray(options.pairAllowList)||options.pairAllowList.some(s=>typeof s!=='string'))errors.push('pairAllowList는 과목명 배열이어야 합니다.');
   if(!object(options.gangsaDayCount)||Object.entries(options.gangsaDayCount).some(([t,n])=>!Array.isArray(m.gangsa)||!m.gangsa.includes(t)||!range(n,1,5)))errors.push('강사 출근일수는 지정 강사의 1~5일 상한이어야 합니다.');
   if(!Array.isArray(options.dependents)||options.dependents.some(d=>!object(d)||typeof d.subject!=='string'||!Array.isArray(d.follows)||d.follows.some(s=>typeof s!=='string')))errors.push('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.');
-  if(!object(options.blockTimeBan)||Object.values(options.blockTimeBan).some(cs=>!Array.isArray(cs)||cs.some(c=>!Array.isArray(c)||c.length!==2||!c.every(integer)||!PBD[c[0]]?.includes(c[1]))))errors.push('블록 금지 칸은 블록별 [요일 0~4, 교시] 배열이어야 합니다.');
+  const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c));
+  let calendar=DEFAULT_CALENDAR;
+  if(Object.hasOwn(options,'calendar')){
+    const cs=options.calendar;
+    if(!pairs(cs,GRID)||(!draft&&!cs.length)||new Set(cs.map(c=>key(...c))).size!==cs.length)errors.push('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.');
+    else options.calendar=calendar=GRID.filter(([d,p])=>hasCell(cs,d,p));
+  }
+  const validCells=cs=>pairs(cs,calendar);
+  if(!object(options.blockTimeBan)||Object.values(options.blockTimeBan).some(cs=>!validCells(cs)))errors.push('블록 금지 칸은 블록별 수업 칸 배열이어야 합니다.');
   if(!Array.isArray(limits)||limits.length!==3||limits.some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>86400))errors.push('단계 제한 시간은 0~86400초 숫자 3개여야 합니다.');options.limits=Array.isArray(limits)?[...limits]:[];
   if(!Array.isArray(Object.hasOwn(m,'flags')?m.flags:[])||(m.flags??[]).some(s=>typeof s!=='string'))errors.push('flags는 문자열 배열이어야 합니다.');
   else if((m.flags??[]).some(s=>s.includes('배치 초과')))errors.push('배치 초과: 교과배당표의 블록·교사 시수 합을 블록 길이 이내로 수정한 뒤 새 JSON을 내보내세요.');
@@ -252,6 +263,26 @@ export function validateModel(model,overrides={},limits=[1800,600,120]){
     }else if(Object.hasOwn(r,'art')&&typeof r.art!=='boolean')errors.push(label+': art는 불리언이어야 합니다.');
   });
   for(const [k,n] of sums)if(n>lengths.get(JSON.parse(k)[0]))errors.push('교사 또는 (div, 과목) 합이 blockLen을 초과합니다.');
+  if(!errors.length){
+    const defaults=parameterDefaults(m,calendar),allowedSubjects=new Set(m.bans.map(r=>r.subject));
+    const subjects=ss=>Array.isArray(ss)&&ss.every(s=>allowedSubjects.has(s));
+    const rangePair=ns=>Array.isArray(ns)&&ns.length===2&&ns.every(n=>range(n,0,5))&&(draft||ns[0]<=ns[1]);
+    const lead=Object.hasOwn(options,'leadExclusion')?options.leadExclusion:defaults.leadExclusion;
+    if(!object(lead)||!validCells(lead.cells)||!subjects(lead.exceptSubjects))errors.push('부장 제외 칸과 예외 반수업 과목을 확인하세요.');
+    if(Object.hasOwn(options,'firstLastDays')){
+      const days=options.firstLastDays;
+      if(!object(days)||!rangePair(days.first)||!rangePair(days.last))errors.push('1·7교시 일수는 각각 0~5의 최소·최대 순서여야 합니다.');
+    }
+    if(Object.hasOwn(options,'dailyMin')&&!range(options.dailyMin,0,7))errors.push('하루 최소 시수는 0~7 정수여야 합니다.');
+    if(Object.hasOwn(options,'dailyMax')&&(!Array.isArray(options.dailyMax)||options.dailyMax.length!==5||options.dailyMax.some(n=>!range(n,0,7))))errors.push('요일별 최대 시수는 0~7 정수 5개여야 합니다.');
+    if(Object.hasOwn(options,'splitSubjects')&&!subjects(options.splitSubjects))errors.push('2+1 과목은 반수업 과목명 배열이어야 합니다.');
+    const fixed=Object.hasOwn(options,'fixedPlacements')?options.fixedPlacements:defaults.fixedPlacements;
+    if(!Array.isArray(fixed)||fixed.some(r=>!object(r)||!m.bans.some(b=>b.grade===r.grade&&b.subject===r.subject)||!validCells(r.cells)))errors.push('고정 배치의 학년, 반수업 과목과 수업 칸을 확인하세요.');
+    else if(!draft&&options.rules?.careerFridayFirst!==false)for(const {grade,subject,cells} of fixed)if(!cells.length)errors.push(grade+'학년 '+subject+': 고정 배치 칸이 수업 칸 안에 없습니다.');
+    const available=Object.hasOwn(options,'teacherAvailability')?options.teacherAvailability:{};
+    if(!object(available)||Object.entries(available).some(([t,cs])=>!m.teachers.includes(t)||!validCells(cs)))errors.push('교사별 배치 가능 칸은 등록 교사별 수업 칸 배열이어야 합니다.');
+    else if(!draft&&options.rules?.teacherAvailability!==false)for(const [teacher,cells] of Object.entries(available))if(!cells.length&&totals.has(teacher))errors.push(teacher+': 배치 가능 칸이 수업 칸 안에 없습니다.');
+  }
   if(m.classes!==undefined&&m.classes!==null){
     if(!object(m.classes)||Object.entries(m.classes).some(([g,n])=>!['1','2','3'].includes(g)||!range(n,0,100)))errors.push('classes는 학년별 학급 수 객체여야 합니다.');
     else if(!errors.length){
@@ -259,7 +290,7 @@ export function validateModel(model,overrides={},limits=[1800,600,120]){
       for(const r of m.bans)if(!Object.hasOwn(m.classes,r.grade)||!Array.from({length:m.classes[r.grade]},(_,i)=>String(i+1)).includes(r.cls))errors.push('반수업의 학급이 classes에 없습니다.');
       for(const [g,n] of Object.entries(m.classes))for(let c=1;c<=n;c++){
         const h=m.bans.filter(r=>r.grade===g&&r.cls===String(c)).reduce((a,r)=>a+r.hours,0)+entries(lengths).filter(([[grade]])=>grade===g).reduce((a,[,n])=>a+n,0);
-        if(h!==31)errors.push(`${g}-${c}: 주간 합 ${h}, 31이어야 합니다.`);
+        if(!draft&&h!==calendar.length)errors.push(`${g}-${c}: 주간 합 ${h}, ${calendar.length}이어야 합니다.`);
       }
     }
   }
@@ -276,6 +307,7 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
   if(resultOptions&&Object.hasOwn(resultOptions,'rules')&&!POLICY_RULES.some(({id})=>options?.rules?.[id]===false)){
     resultOptions={...resultOptions};delete resultOptions.rules;
   }
+  if(!checked.errors.length)resultOptions=resultParameters(m,resultOptions);
   const result={modelHash:[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),options:resultOptions,stages:[],checker:{ok:null,status:'미실행',errors:[]},status:'UNKNOWN',adoptedStage:null};
   if(checked.errors.length)return {...result,status:'VALIDATION_ERROR',errors:checked.errors};
   let hint=new Map(),strictHint=new Map(),bestPlaced,bestMax;

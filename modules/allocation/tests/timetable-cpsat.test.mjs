@@ -58,6 +58,44 @@ for(const name of (await readdir(root,{withFileTypes:true})).filter(entry=>entry
     for(const c of cases)assert.deepEqual(checkTimetable(v.model,c.result,v.options),c.expected);
   });
 }
+const paramDir=new URL('rule-params/',root);
+const params=await json(new URL('input.json',paramDir));
+const paramsOff={...params.options,rules:{teacherAvailability:false}};
+for(const [id,enabled] of Object.entries(paramsOff.rules))if(enabled===false)switchedRules.add(id);
+
+test('Python proto parity when teacher availability is disabled',async()=>{
+  const {model,options,errors}=validateModel(params.model,paramsOff);
+  assert.deepEqual(errors,[]);
+  const b=buildStage(model,options,api);
+  const expected=await json(new URL('availability-off.json',paramDir));
+  assert.deepEqual(normalizeProto(b.cm.modelProto),normalizeProto(expected));
+});
+
+test('Python parity for rule parameter input errors and isolated checker violations',async()=>{
+  const {model,options}=validateModel(params.model,params.options);
+  for(const c of await json(new URL('validation.json',paramDir))){
+    assert.deepEqual(validateModel(params.model,{...params.options,...c.options}).errors,c.errors,JSON.stringify(c.options));
+  }
+  for(const c of await json(new URL('rule-checks.json',paramDir))){
+    assert.deepEqual(checkTimetable(model,c.result,{...options,...c.options}),c.expected,JSON.stringify(c.options));
+  }
+  const [{result:valid}]=await json(new URL('checker.json',paramDir));
+  const invalid=structuredClone(valid);Object.assign(invalid.BAN_PLACE[0],{d:2,p:7});
+  assert.ok(checkTimetable(model,invalid,options).errors.includes('수업 시간 범위'));
+  const hinted=buildStage(model,options,api,{warmStart:invalid}).cm.modelProto.solutionHint;
+  const previous=buildStage(model,options,api,{warmStart:valid}).cm.modelProto.solutionHint;
+  assert.ok(hinted.vars.length<previous.vars.length);
+});
+
+test('changed calendar and parameters solve and round trip through result settings',async()=>{
+  const result=await solveTimetable(params.model,{...params.options,startLimit:5},api,{limits:[10,5,5],workers:1});
+  assert.equal(result.status,'SUCCESS',JSON.stringify(result.checker));
+  assert.equal(result.checker.ok,true);assert.equal(result.BAN_PLACE.length,31);
+  assert.deepEqual(result.options.calendar,params.options.calendar);
+  for(const k of ['leadExclusion','firstLastDays','dailyMin','dailyMax','splitSubjects','fixedPlacements','teacherAvailability'])assert.deepEqual(result.options[k],params.options[k]);
+  assert.equal(checkTimetable(validateModel(params.model).model,result).ok,true);
+});
+
 test('Python proto fixtures switch off every policy rule',()=>{
   assert.deepEqual([...switchedRules].sort(),POLICY_RULES.map(r=>r.id).sort());
 });
@@ -163,6 +201,7 @@ test('WASM solve, warm start, skipped stage zero, progress and cancellation',asy
   const result=await solveTimetable(input.model,{},api,{limits:[10,0,0],workers:1,onProgress:e=>events.push(e)});
   assert.equal(result.status,'SUCCESS');assert.equal(result.checker.ok,true);assert.equal(result.stages[0].reason,'zero_limit');assert.equal(result.stages[1].status,'OPTIMAL');
   assert.equal(Object.hasOwn(result.options,'rules'),false);
+  for(const key of ['calendar','leadExclusion','firstLastDays','dailyMin','dailyMax','splitSubjects','fixedPlacements','teacherAvailability'])assert.equal(Object.hasOwn(result.options,key),false);
   assert.ok(events.some(e=>e.type==='stage-start'));assert.ok(events.some(e=>e.type==='stage-end'));assert.ok(events.some(e=>e.type==='solution'));
   const again=await solveTimetable(input.model,{startLimit:10,rules:{dailyMin:true}},api,{limits:[10,1,1],workers:1,warmStart:result});
   assert.equal(again.status,'SUCCESS');assert.equal(again.warmStart.matchRate,1);assert.equal(again.stages[0].reason,'previous_result');
