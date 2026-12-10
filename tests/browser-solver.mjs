@@ -42,6 +42,7 @@ try{
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await page.locator('#allocation-stats .stat').count(),10);
   assert.equal(await page.locator('#preset').inputValue(),'normal');
+  const defaultWorkers=await page.locator('#workers').inputValue();
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
   assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),12);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
@@ -146,12 +147,18 @@ try{
   assert(await fixedRows.last().isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
+  for(const [id,value] of Object.entries({startLimit:'',limit3:'-1',workers:'0'}))await page.locator('#'+id).fill(value);
+  assert.equal(await page.locator('#run').isDisabled(),true);
   await page.reload();await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#warm-run').inputValue(),'saved');assert.match(await page.locator('#warm-summary').innerText(),/100%/);assert(await page.locator('#login').isHidden());
-  assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),'1');
+  assert.equal(await page.locator('#limit1').inputValue(),'20');assert.equal(await page.locator('#limit2').inputValue(),'0');assert.equal(await page.locator('#workers').inputValue(),defaultWorkers);
+  assert.equal(await page.locator('#startLimit').inputValue(),'0');assert.equal(await page.locator('#limit3').inputValue(),'120');
   assert.equal(await leadRule.inputValue(),'false');assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명 · 1개 꺼짐 · 세부값 변경');
   assert.equal(await calendar.getByLabel('수업 칸 월 1교시',{exact:true}).isChecked(),true);
   assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
-  assert.match(await page.locator('#draft-status').innerText(),/복원/);
+  assert.match(await page.locator('#draft-status').innerText(),/복원.*고급 입력은 기본값/);
+  const outsideLeadCell=leadCells.getByLabel('부장 제외 칸 수 4교시',{exact:true});
+  assert.equal(await outsideLeadCell.isDisabled(),true);
+  assert.equal(await outsideLeadCell.isChecked(),false);
   assert.equal(await teacherRows.count(),2);
   assert.equal(await teacherRows.first().locator('select').inputValue(),'가상강사');
   assert.equal(await teacherRows.last().locator('select').inputValue(),'');

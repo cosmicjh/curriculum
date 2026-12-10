@@ -87,18 +87,22 @@ test('Python parity for rule parameter input errors and isolated checker violati
   assert.ok(hinted.vars.length<previous.vars.length);
 });
 
-test('every setting rejects duplicate cells',()=>{
+test('new cell settings reject duplicates and legacy block bans normalize them',()=>{
   const cells=[[4,1],[4,1]];
   const cases=[
     [{calendar:cells},'수업 칸은 중복 없는'],
     [{leadExclusion:{cells,exceptSubjects:[]}},'부장 제외 칸과 예외'],
     [{fixedPlacements:[{grade:'3',subject:'지정',cells}]},'고정 배치의 학년'],
     [{teacherAvailability:{가상부장:cells}},'교사별 배치 가능 칸은'],
-    [{blockTimeBan:{'3A':cells}},'블록 금지 칸은'],
   ];
   for(const [overrides,prefix] of cases){
     assert.ok(validateModel(params.model,{...params.options,...overrides}).errors.some(e=>e.startsWith(prefix)),prefix);
   }
+  const blockTimeBan={'3A':[[4,1],[1,2],[4,1]]};
+  const {options,errors}=validateModel(params.model,{...params.options,blockTimeBan});
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(options.blockTimeBan,{'3A':[[4,1],[1,2]]});
+  assert.equal(blockTimeBan['3A'].length,3);
 });
 
 test('explicit 2+1 subjects require three hours in each class and teacher group',()=>{
@@ -110,19 +114,42 @@ test('explicit 2+1 subjects require three hours in each class and teacher group'
   raw.bans.at(-1).teacher='가상교사';
   const error='실습: 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.';
   assert.deepEqual(validateModel(raw,o).errors,[error]);
-  assert.deepEqual(validateModel(raw,{...o,rules:{artSplit:false}}).errors,[error]);
+  const disabled={...o,rules:{artSplit:false}};
+  assert.deepEqual(validateModel(raw,disabled).errors,[]);
+  for(const splitSubjects of [['없는 과목'],'실습']){
+    assert.deepEqual(validateModel(raw,{...disabled,splitSubjects}).errors,['2+1 과목은 반수업 과목명 배열이어야 합니다.']);
+  }
   const {splitSubjects,...inherited}=o;
   row.art=true;
   assert.deepEqual(validateModel(raw,inherited).errors,[]);
 });
 
-test('daily minimum and maximum must agree on active weekdays when both apply',async()=>{
-  const {model}=await json(new URL('small/input.json',root));
-  const calendar=[[0,2]],dailyMax=[1,0,0,0,0];
-  assert.deepEqual(validateModel(model,{calendar,dailyMax}).errors,
-    ['월요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.']);
-  for(const rule of ['dailyMin','dailyMax'])assert.deepEqual(validateModel(model,{calendar,dailyMax,rules:{[rule]:false}}).errors,[]);
-  assert.deepEqual(validateModel(model,{calendar,dailyMax:[2,0,0,0,0]}).errors,[]);
+test('checker requires three placed lessons only for an enabled explicit split subject',()=>{
+  const raw={...params.model,teachers:['가상강사'],gangsa:['가상강사'],buja:[],classes:{1:1},blocks:[],
+    bans:[{grade:'1',cls:'1',subject:'실습',teacher:'가상강사',hours:2,art:true}]};
+  const {model,options,errors}=validateModel(raw,{calendar:[[0,2],[0,3]]});
+  assert.deepEqual(errors,[]);
+  const result={BAN_PLACE:[2,3].map(p=>({g:'1',cls:'1',sub:'실습',t:'가상강사',d:0,p,rowId:'bans:0'})),scores:{}};
+  assert.equal(checkTimetable(model,result,options).ok,true);
+  const explicit={...options,splitSubjects:['실습']};
+  assert.deepEqual(checkTimetable(model,result,explicit).errors,['지정 과목 2+1 연강']);
+  assert.equal(checkTimetable(model,result,{...explicit,rules:{artSplit:false}}).ok,true);
+});
+
+test('daily limit conflicts require a regular teacher with an eligible day',async()=>{
+  const {model:instructor}=await json(new URL('small/input.json',root));
+  const dailyMax=[1,1,1,1,1];
+  assert.deepEqual(validateModel(instructor,{dailyMax}).errors,[]);
+  const model={...instructor,gangsa:[]};
+  assert.deepEqual(validateModel({...model,blocks:[]},{dailyMax}).errors,[]);
+  const calendar=[[0,2],[1,2]],options={calendar,dailyMax:[1,2,0,0,0]};
+  const conflict=['월요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.'];
+  assert.deepEqual(validateModel(model,options).errors,conflict);
+  for(const rule of ['dailyMin','dailyMax'])assert.deepEqual(validateModel(model,{...options,rules:{[rule]:false}}).errors,[]);
+  assert.deepEqual(validateModel(model,{calendar,dailyMax:[2,2,0,0,0]}).errors,[]);
+  const restricted={...options,teacherAvailability:{[model.teachers[0]]:[[1,2]]}};
+  assert.deepEqual(validateModel(model,restricted).errors,[]);
+  assert.deepEqual(validateModel(model,{...restricted,rules:{teacherAvailability:false}}).errors,conflict);
 });
 
 test('out-of-calendar result rows are rejected and excluded from checker counts',async()=>{

@@ -226,10 +226,22 @@ function restorePendingRows(pending){
 function restoreDraft(){
   let draft=drafts.get(model.source.term);
   try{draft=JSON.parse(sessionStorage.getItem('timetable.solver.settings:'+model.source.term))??draft;}catch{}
-  if(draft?.options){
-    const checked=validateModel(model,draft.options,draft.limits,{draft:true});
-    if(!checked.errors.length&&Array.isArray(draft.limits)&&draft.limits.length===3&&Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32){apply(checked.options);draft.limits.forEach((n,i)=>$('limit'+(i+1)).value=n);$('workers').value=draft.workers;$('draft-status').textContent='보관한 설정을 복원했습니다.';}
-    else $('draft-status').textContent='이전 설정이 현재 배당과 다릅니다. 현재 배당의 기본값을 표시합니다.';
+  if(draft?.options&&typeof draft.options==='object'&&!Array.isArray(draft.options)){
+    const validTime=n=>typeof n==='number'&&n>=0&&n<=86400;
+    const {options:{startLimit:defaultStart},limits:defaultLimits,workers:defaultWorkers}=readRunSettings(document);
+    const startLimit=validTime(draft.options.startLimit)?draft.options.startLimit:defaultStart;
+    const limits=defaultLimits.map((n,i)=>validTime(draft.limits?.[i])?draft.limits[i]:n);
+    const workers=Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32?draft.workers:defaultWorkers;
+    const checked=validateModel(model,{...draft.options,startLimit},limits,{draft:true});
+    if(!checked.errors.length){
+      apply(checked.options);
+      limits.forEach((n,i)=>$('limit'+(i+1)).value=n);
+      $('workers').value=workers;
+      $('draft-status').textContent='보관한 설정을 복원했습니다.';
+      if(startLimit!==draft.options.startLimit||workers!==draft.workers||limits.some((n,i)=>n!==draft.limits?.[i])){
+        $('draft-status').textContent+=' 잘못된 고급 입력은 기본값으로 바꿨습니다.';
+      }
+    }else $('draft-status').textContent='이전 설정이 현재 배당과 다릅니다. 현재 배당의 기본값을 표시합니다.';
     restorePendingRows(draft.pending);
   }
   presetSummary();

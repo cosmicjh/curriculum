@@ -237,15 +237,17 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
   if(!Array.isArray(options.pairAllowList)||options.pairAllowList.some(s=>typeof s!=='string'))errors.push('pairAllowList는 과목명 배열이어야 합니다.');
   if(!object(options.gangsaDayCount)||Object.entries(options.gangsaDayCount).some(([t,n])=>!Array.isArray(m.gangsa)||!m.gangsa.includes(t)||!range(n,1,5)))errors.push('강사 출근일수는 지정 강사의 1~5일 상한이어야 합니다.');
   if(!Array.isArray(options.dependents)||options.dependents.some(d=>!object(d)||typeof d.subject!=='string'||!Array.isArray(d.follows)||d.follows.some(s=>typeof s!=='string')))errors.push('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.');
-  const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c))&&new Set(cs.map(c=>key(...c))).size===cs.length;
+  const distinctCells=cs=>[...new Map(cs.map(c=>[key(...c),c])).values()];
+  const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c));
   let calendar=DEFAULT_CALENDAR;
   if(Object.hasOwn(options,'calendar')){
     const cs=options.calendar;
-    if(!pairs(cs,GRID)||(!draft&&!cs.length))errors.push('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.');
+    if(!pairs(cs,GRID)||(!draft&&!cs.length)||distinctCells(cs).length!==cs.length)errors.push('수업 칸은 중복 없는 [요일 0~4, 교시 1~7] 배열이어야 합니다. 최소 한 칸을 선택하세요.');
     else options.calendar=calendar=GRID.filter(([d,p])=>hasCell(cs,d,p));
   }
-  const validCells=cs=>pairs(cs,calendar);
-  if(!object(options.blockTimeBan)||Object.values(options.blockTimeBan).some(cs=>!validCells(cs)))errors.push('블록 금지 칸은 블록별 수업 칸 배열이어야 합니다.');
+  const validCells=cs=>pairs(cs,calendar)&&distinctCells(cs).length===cs.length;
+  if(!object(options.blockTimeBan)||Object.values(options.blockTimeBan).some(cs=>!pairs(cs,calendar)))errors.push('블록 금지 칸은 블록별 수업 칸 배열이어야 합니다.');
+  else options.blockTimeBan=Object.fromEntries(Object.entries(options.blockTimeBan).map(([block,cs])=>[block,distinctCells(cs)]));
   if(!Array.isArray(limits)||limits.length!==3||limits.some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>86400))errors.push('단계 제한 시간은 0~86400초 숫자 3개여야 합니다.');options.limits=Array.isArray(limits)?[...limits]:[];
   if(!Array.isArray(Object.hasOwn(m,'flags')?m.flags:[])||(m.flags??[]).some(s=>typeof s!=='string'))errors.push('flags는 문자열 배열이어야 합니다.');
   else if((m.flags??[]).some(s=>s.includes('배치 초과')))errors.push('배치 초과: 교과배당표의 블록·교사 시수 합을 블록 길이 이내로 수정한 뒤 새 JSON을 내보내세요.');
@@ -278,14 +280,9 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
     const validMin=range(minimum,0,7),validMax=Array.isArray(maxima)&&maxima.length===5&&maxima.every(n=>range(n,0,7));
     if(!validMin)errors.push('하루 최소 시수는 0~7 정수여야 합니다.');
     if(!validMax)errors.push('요일별 최대 시수는 0~7 정수 5개여야 합니다.');
-    if(!draft&&validMin&&validMax&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
-      for(const [d,day] of DAYS.entries())if(minimum>maxima[d]&&calendar.some(([dayIndex])=>dayIndex===d)){
-        errors.push(day+'요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.');
-      }
-    }
     if(Object.hasOwn(options,'splitSubjects')){
       if(!subjects(options.splitSubjects))errors.push('2+1 과목은 반수업 과목명 배열이어야 합니다.');
-      else if(!draft&&options.splitSubjects.length){
+      else if(!draft&&options.rules?.artSplit!==false&&options.splitSubjects.length){
         const ineligible=ineligibleSplitSubjects(m.bans);
         for(const sub of new Set(options.splitSubjects))if(ineligible.has(sub)){
           errors.push(sub+': 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.');
@@ -298,6 +295,17 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
     const available=Object.hasOwn(options,'teacherAvailability')?options.teacherAvailability:{};
     if(!object(available)||Object.entries(available).some(([t,cs])=>!m.teachers.includes(t)||!validCells(cs)))errors.push('교사별 배치 가능 칸은 등록 교사별 수업 칸 배열이어야 합니다.');
     else if(!draft&&options.rules?.teacherAvailability!==false)for(const [teacher,cells] of Object.entries(available))if(!cells.length&&totals.has(teacher))errors.push(teacher+': 배치 가능 칸이 수업 칸 안에 없습니다.');
+    if(!errors.length&&!draft&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
+      const activeDays=new Set();
+      for(const teacher of totals.keys()){
+        if(m.gangsa.includes(teacher))continue;
+        const cells=options.rules?.teacherAvailability!==false&&Object.hasOwn(available,teacher)?available[teacher]:calendar;
+        for(const [day] of cells)activeDays.add(day);
+      }
+      for(const [d,day] of DAYS.entries())if(activeDays.has(d)&&minimum>maxima[d]){
+        errors.push(day+'요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.');
+      }
+    }
   }
   if(m.classes!==undefined&&m.classes!==null){
     if(!object(m.classes)||Object.entries(m.classes).some(([g,n])=>!['1','2','3'].includes(g)||!range(n,0,100)))errors.push('classes는 학년별 학급 수 객체여야 합니다.');

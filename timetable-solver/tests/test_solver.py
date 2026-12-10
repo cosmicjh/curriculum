@@ -80,7 +80,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn('수업 시간 범위',check(m,bad,o)['errors'])
         self.assertTrue(check(m,valid,o)['ok'])
 
-    def test_duplicate_cells_rejected_and_integral_cells_normalized(self):
+    def test_new_cell_options_reject_duplicates_and_legacy_cells_normalize(self):
         source=read_json(Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params/input.json'))
         raw,options=source['model'],source['options']
         def overrides(cells):
@@ -91,18 +91,23 @@ class EngineTests(unittest.TestCase):
                 'teacherAvailability': {'가상부장':cells},
                 'blockTimeBan': {'3A':cells},
             }
-        prefixes=['수업 칸은 중복 없는','부장 제외 칸과 예외','고정 배치의 학년','교사별 배치 가능 칸은','블록 금지 칸은']
-        for (key,value),prefix in zip(overrides([[4,1],[4.0,1.0]]).items(),prefixes):
+        prefixes=['수업 칸은 중복 없는','부장 제외 칸과 예외','고정 배치의 학년','교사별 배치 가능 칸은']
+        duplicates=overrides([[4,1],[4.0,1.0]])
+        duplicates.pop('blockTimeBan')
+        for (key,value),prefix in zip(duplicates.items(),prefixes):
             with self.subTest(key=key):
                 _,_,errors=validate(raw,dict(options, **{key:value}))
                 self.assertTrue(any(e.startswith(prefix) for e in errors),errors)
         floats=overrides([[4.0,1.0]])
         floats['calendar']=[[float(d),float(p)] for d,p in options['calendar']]
+        floats['blockTimeBan']={'3A':[[4,1],[1,2],[4.0,1.0]]}
         _,o=self.normalized(raw,dict(options, **floats))
         lists=[o['calendar'],o['leadExclusion']['cells'],o['fixedPlacements'][0]['cells'],
                o['teacherAvailability']['가상부장'],o['blockTimeBan']['3A']]
         self.assertTrue(all(type(n) is int for cells in lists for cell in cells for n in cell))
         self.assertIs(type(floats['leadExclusion']['cells'][0][0]),float)
+        self.assertEqual(o['blockTimeBan'],{'3A':[[4,1],[1,2]]})
+        self.assertEqual(len(floats['blockTimeBan']['3A']),3)
 
     def test_explicit_split_eligibility_per_class_and_teacher(self):
         source=read_json(Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params/input.json'))
@@ -114,19 +119,41 @@ class EngineTests(unittest.TestCase):
         raw['bans'][-1]['teacher']='가상교사'
         error='실습: 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.'
         self.assertEqual(validate(raw,options)[2],[error])
-        self.assertEqual(validate(raw,dict(options,rules={'artSplit':False}))[2],[error])
+        disabled=dict(options,rules={'artSplit':False})
+        self.normalized(raw,disabled)
+        for split in (['없는 과목'],'실습'):
+            self.assertEqual(validate(raw,dict(disabled,splitSubjects=split))[2],['2+1 과목은 반수업 과목명 배열이어야 합니다.'])
         inherited=dict(options)
         inherited.pop('splitSubjects')
         row['art']=True
         self.normalized(raw,inherited)
 
-    def test_daily_bounds_conflict_only_on_active_days_when_both_rules_apply(self):
-        calendar=[[0,2]]
-        options=dict(calendar=calendar,dailyMax=[1,0,0,0,0])
-        self.assertEqual(validate(moving(),options)[2],['월요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.'])
+    def test_checker_requires_three_placements_only_for_enabled_explicit_split(self):
+        raw=full_class()
+        raw['bans'][0].update(subject='실습',hours=2,art=True)
+        model,options=self.normalized(raw,{'calendar':[[0,2],[0,3]]})
+        result=dict(BAN_PLACE=[dict(g='1',cls='1',sub='실습',t='가상강사',d=0,p=p,rowId='bans:0') for p in (2,3)],scores={})
+        self.assertTrue(check(model,result,options)['ok'])
+        explicit=dict(options,splitSubjects=['실습'])
+        self.assertEqual(check(model,result,explicit)['errors'],['지정 과목 2+1 연강'])
+        self.assertTrue(check(model,result,dict(explicit,rules={'artSplit':False}))['ok'])
+
+    def test_daily_bounds_conflict_requires_a_regular_teacher_with_an_eligible_day(self):
+        instructor=moving()
+        daily_max=[1]*5
+        self.normalized(instructor,{'dailyMax':daily_max})
+        model=dict(instructor,gangsa=[])
+        self.normalized(dict(model,blocks=[]),{'dailyMax':daily_max})
+        calendar=[[0,2],[1,2]]
+        options=dict(calendar=calendar,dailyMax=[1,2,0,0,0])
+        conflict=['월요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.']
+        self.assertEqual(validate(model,options)[2],conflict)
         for rule in ('dailyMin','dailyMax'):
-            self.normalized(moving(),dict(options,rules={rule:False}))
-        self.normalized(moving(),dict(options,dailyMax=[2,0,0,0,0]))
+            self.normalized(model,dict(options,rules={rule:False}))
+        self.normalized(model,dict(options,dailyMax=[2,2,0,0,0]))
+        restricted=dict(options,teacherAvailability={model['teachers'][0]:[[1,2]]})
+        self.normalized(model,restricted)
+        self.assertEqual(validate(model,dict(restricted,rules={'teacherAvailability':False}))[2],conflict)
 
     def test_out_of_calendar_rows_rejected_and_excluded_from_counts(self):
         folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')

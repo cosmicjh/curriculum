@@ -108,7 +108,7 @@ def check(model, result, options):
         daily = Counter(d for d,p in cells)
         if art:
             pairs = sum((d,p+1) in cells for d,p in cells if p != 4 and p+1 in by_day[d])
-            require(max(daily.values(), default=0) <= 2 and pairs == 1, '지정 과목 2+1 연강' if split is not None else '미술 2+1 연강')
+            require(max(daily.values(), default=0) <= 2 and pairs == 1 and (split is None or len(cells) == 3), '지정 과목 2+1 연강' if split is not None else '미술 2+1 연강')
         elif rules.get('subjectOncePerDay', True) and t not in gangsa:
             allow = sub in options.get('pairAllowList', [])
             require(max(daily.values(), default=0) <= (2 if allow else 1), '하루 과목 횟수')

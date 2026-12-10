@@ -86,11 +86,11 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
     def is_int(n):
         return type(n) is int or type(n) is float and n.is_integer()
 
-    def pairs(items, grid):
+    def pairs(items, grid, *, unique=True):
         return (isinstance(items, list)
                 and all(isinstance(c, (list, tuple)) and len(c) == 2
                         and all(is_int(n) for n in c) and tuple(c) in grid for c in items)
-                and len(set(map(tuple, items))) == len(items))
+                and (not unique or len(set(map(tuple, items))) == len(items)))
 
     def integer_cells(items):
         return [[int(d), int(p)] for d,p in items]
@@ -106,10 +106,10 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
             options['calendar'] = [list(cell) for cell in calendar]
 
     bt = options.get('blockTimeBan')
-    if not isinstance(bt, dict) or any(not pairs(cs, calendar) for cs in bt.values()):
+    if not isinstance(bt, dict) or any(not pairs(cs, calendar, unique=False) for cs in bt.values()):
         errors.append('블록 금지 칸은 블록별 수업 칸 배열이어야 합니다.')
     else:
-        options['blockTimeBan'] = {name:integer_cells(cs) for name,cs in bt.items()}
+        options['blockTimeBan'] = {name:integer_cells(dict.fromkeys(map(tuple, cs))) for name,cs in bt.items()}
     if not isinstance(limits, (list, tuple)) or len(limits) != 3 or any(type(n) not in (int, float) or not 0 <= n <= 86400 for n in limits):
         errors.append('단계 제한 시간은 0~86400초 숫자 3개여야 합니다.')
     options['limits'] = list(limits) if isinstance(limits, (list, tuple)) else []
@@ -190,16 +190,11 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
         elif 'dailyMax' in options:
             options['dailyMax'] = list(map(int,maxima))
         rules = options.get('rules', {})
-        if valid_min and valid_max and rules.get('dailyMin', True) and rules.get('dailyMax', True):
-            active_days = {d for d,p in calendar}
-            for d,day in enumerate(DAYS):
-                if d in active_days and minimum > maxima[d]:
-                    errors.append(f'{day}요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.')
         if 'splitSubjects' in options:
             split = options['splitSubjects']
             if not subjects(split):
                 errors.append('2+1 과목은 반수업 과목명 배열이어야 합니다.')
-            elif split:
+            elif split and rules.get('artSplit', True):
                 grouped_hours = Counter()
                 for row in m['bans']:
                     group = (row['subject'], row['grade'], row['cls'], row['teacher'])
@@ -229,6 +224,13 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
                 for teacher, cells in available.items():
                     if not cells and teacher in totals:
                         errors.append(f'{teacher}: 배치 가능 칸이 수업 칸 안에 없습니다.')
+        if not errors and rules.get('dailyMin', True) and rules.get('dailyMax', True):
+            restrictions = available if rules.get('teacherAvailability', True) else {}
+            active_days = {d for teacher in totals if teacher not in m['gangsa']
+                           for d,p in restrictions.get(teacher, calendar)}
+            for d,day in enumerate(DAYS):
+                if d in active_days and minimum > maxima[d]:
+                    errors.append(f'{day}요일: 하루 최소 시수가 요일별 최대 시수보다 큽니다.')
     classes = m.get('classes')
     if classes is not None:
         if not isinstance(classes, dict) or any(g not in ('1', '2', '3') or type(n) is not int or not 0 <= n <= 100 for g, n in classes.items()):

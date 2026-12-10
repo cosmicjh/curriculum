@@ -60,7 +60,7 @@ export function checkTimetable(model,result,options=result.options??model.option
   const gangsa=new Set(options.gangsa??model.gangsa);
   for(const [k,cells] of groups){
     const [g,cls,sub,t,art]=JSON.parse(k),daily=[0,0,0,0,0];for(const [d] of cells)daily[d]++;
-    if(art){const n=cells.filter(([d,p])=>p!==4&&PBD[d]?.includes(p+1)&&cells.some(([e,q])=>d===e&&q===p+1)).length;require(Math.max(...daily)<=2&&n===1,options.splitSubjects?'지정 과목 2+1 연강':'미술 2+1 연강');}
+    if(art){const n=cells.filter(([d,p])=>p!==4&&PBD[d]?.includes(p+1)&&cells.some(([e,q])=>d===e&&q===p+1)).length;require(Math.max(...daily)<=2&&n===1&&(!options.splitSubjects||cells.length===3),options.splitSubjects?'지정 과목 2+1 연강':'미술 2+1 연강');}
     else if(rules.subjectOncePerDay!==false&&!gangsa.has(t)){
       const allow=options.pairAllowList?.includes(sub);require(Math.max(...daily)<=(allow?2:1),'하루 과목 횟수');
       if(allow)require(cells.every(([d,p],i)=>cells.slice(i+1).every(([e,q])=>d!==e||Math.abs(p-q)>=3)),'하루 2회 교시 차이 3 이상');
