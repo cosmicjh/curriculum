@@ -267,6 +267,25 @@ class EngineTests(unittest.TestCase):
         unjoined = dict(result, scores={'constructor': 2, 'toString': 0})
         self.assertEqual(check(m, unjoined, enabled)['errors'], ['점심 보장'])
 
+    def test_builder_limits_consecutive_periods_across_joined_lunch(self):
+        teacher = '가상교사'
+        # The two displayed fourth periods occupy real slots 4 and 5.
+        monday = [('1', '1A', 2), ('1', '1B', 3), ('1', '1C', 4), ('3', '3A', 4)]
+        model = moving()
+        model['teachers'], model['gangsa'] = [teacher], []
+        model['blocks'] = [
+            dict(grade=grade, block=block, blockLen=1, div=block+'1', subject='가상선택', teacher=teacher, hours=1)
+            for grade, block, _ in monday
+        ]
+        model, _ = self.normalized(model)
+        for max_run3, expected in ((True, (cp_model.INFEASIBLE,)), (False, (cp_model.FEASIBLE, cp_model.OPTIMAL))):
+            with self.subTest(maxRun3=max_run3):
+                rules = dict(lunchBreak=False, dailyMin=False, firstLastDays=False, maxRun3=max_run3)
+                cm, slots, *_ = build(model, [], {}, rules=rules)
+                for grade, block, period in monday:
+                    cm.Add(slots[grade, block, 0][0, period] == 1)
+                self.assertIn(cp_model.CpSolver().Solve(cm), expected)
+
     def test_result_serializes_rules_only_when_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             for rules, included in (({}, False), ({'dailyMin': True}, False), ({'dailyMin': False}, True)):
