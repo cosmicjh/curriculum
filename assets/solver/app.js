@@ -108,12 +108,12 @@ async function load(){
   persist();
   const id=++loadId;loading=true;model=null;result=null;saved=null;warm=null;++fileId;fileReading=false;
   summaryModel=null;$('allocation-stats').replaceChildren();
-  $('result-section').hidden=true;$('warm-file').value='';$('warm-run').value='';$('validation').textContent='확정 배당을 읽고 있습니다.';$('issues').replaceChildren();update();
+  $('result-section').hidden=true;$('warm-file').value='';$('warm-run').value='';$('validation').textContent='확정 배당을 읽고 있습니다.';$('issues').replaceChildren();
+  const platform=$('solver-platform-term');platform.hidden=true;update();
   try{
     const [admin,workspace]=await Promise.all([TTApi.request('adminBootstrap',{workspaceOnly:true}),TTApi.request('courseWorkspace',{role:'admin',path:'/workspace',method:'GET',data:{all:true}})]);
     if(id!==loadId)return;
     const {global,parts,revisions}=workspace,term=global.school.year+'-'+global.school.semester;
-    if(term!==admin.store.term)throw Error(`시수배당표 학기(${term})가 현재 학기(${admin.store.term})와 다릅니다. 시수배당표에서 학기를 확인하세요.`);
     const byId=new Map(parts.map(p=>[p.department.id,p])),ordered=global.departmentIds.map(key=>byId.get(key));
     if(ordered.some(p=>!p))throw Error('전체 교과군을 불러오지 못했습니다. 배당 다시 읽기를 눌러 주세요.');
     const source={school:global.school,departments:ordered.map(p=>p.department),departmentRevisions:revisions};
@@ -122,7 +122,9 @@ async function load(){
     summaryModel=exported.model;issueCounts={errors:exported.errors.length,warnings:exported.warnings.length};
     $('issue-summary').textContent=`오류 ${issueCounts.errors}건 · 경고 ${issueCounts.warnings}건 보기`;
     $('issues').innerHTML=[...exported.errors,...exported.warnings].map(e=>`<li>${esc(e)}</li>`).join('');
-    $('validation').textContent=exported.errors.length?`오류 ${exported.errors.length}건 · 배당표를 수정한 뒤 다시 읽으세요.`:`${term} · 점검 통과`;
+    $('validation').textContent=exported.errors.length?`${term} · 오류 ${exported.errors.length}건 · 배당표를 수정한 뒤 다시 읽으세요.`:`${term} · 점검 통과`;
+    platform.textContent='통합시간표 '+admin.store.term;
+    platform.hidden=term===admin.store.term;
     renderStats();
     if(exported.errors.length)return;
     model=exported.model;apply({...DEFAULT_OPTIONS,...model.options,buja:model.buja,gangsa:model.gangsa});

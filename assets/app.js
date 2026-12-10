@@ -504,12 +504,11 @@
         call('courseWorkspace',{role:'admin',path:'/workspace',method:'GET',data:{all:true}},'admin')
       ]);
       const {global,parts,revisions}=workspace,term=global.school.year+'-'+global.school.semester;
-      if(term!==admin.store.term)throw Error('시수배당표 학기('+term+')가 현재 학기('+admin.store.term+')와 다릅니다. 시수배당표에서 학기를 확인하세요.');
       const byId=new Map(parts.map(p=>[p.department.id,p])),ordered=global.departmentIds.map(id=>byId.get(id));
       if(ordered.some(p=>!p))throw Error('전체 교과군을 불러오지 못했습니다. 새로고침해 주세요.');
       const source={school:global.school,departments:ordered.map(p=>p.department),departmentRevisions:revisions};
       for(const key of ['teachers','courses','groups','assignments','unmapped'])source[key]=ordered.flatMap(p=>p[key]);
-      admin.solver=exportSolverModel(source,{exportedAt:new Date().toISOString()});
+      admin.solver={...exportSolverModel(source,{exportedAt:new Date().toISOString()}),term};
     }catch(error){
       admin.solver={model:null,errors:[error.message],warnings:[]};
       if(['AUTH_REQUIRED','TERM_CHANGED'].includes(error.code))throw error;
@@ -517,7 +516,10 @@
   }
   function renderSolver(root){
     const result=state.admin.solver,errors=result?.errors||[],warnings=result?.warnings||[];
-    root.innerHTML='<section aria-labelledby="solver-heading"><h2 id="solver-heading">확정 배당 점검</h2><div role="status" aria-live="polite"><p class="error">'+(!result?'배당 자료를 불러오고 있습니다.':errors.length?'오류 '+errors.length+'건 · 배당표를 수정한 뒤 새로고침하세요.':'점검을 통과했습니다.')+'</p></div>'+
+    const term=result?.term,platformTerm=state.admin.store.term;
+    const status=!result?'배당 자료를 불러오고 있습니다.':errors.length?'오류 '+errors.length+'건 · 배당표를 수정한 뒤 새로고침하세요.':'점검을 통과했습니다.';
+    root.innerHTML='<section aria-labelledby="solver-heading"><h2 id="solver-heading">확정 배당 점검</h2><div role="status" aria-live="polite"><p class="error">'+(term?esc(term)+' · ':'')+status+'</p>'+
+      (term&&term!==platformTerm?'<small>통합시간표 '+esc(platformTerm)+'</small>':'')+'</div>'+
       (errors.length?'<h3>오류</h3><ul class="notice-list" tabindex="0" aria-label="내보내기 오류">'+errors.map(e=>'<li>'+esc(e)+'</li>').join('')+'</ul>':'')+
       (warnings.length?'<h3>경고</h3><ul class="notice-list" tabindex="0" aria-label="내보내기 경고">'+warnings.map(e=>'<li>'+esc(e)+'</li>').join('')+'</ul>':'')+
       '<a class="entry" href="'+esc(new URL('/solver',new URL(window.TIMETABLE_CONFIG?.apiBase||'/api/',location.href)).href)+'" target="_blank" rel="noopener">브라우저에서 계산</a><button class="primary" data-action="export-solver" '+(!result?.model||errors.length?'disabled':'')+'>솔버 모델 내보내기</button></section><section class="settings-section" aria-labelledby="solver-local-heading"><h2 id="solver-local-heading">처음부터 계산할 때의 대안</h2><p>이전 결과가 없으면 로컬 솔버를 사용할 수 있습니다. timetable-solver의 setup.cmd를 최초 1회 실행하고, start.cmd에서 내보낸 JSON을 선택하세요.</p></section>';

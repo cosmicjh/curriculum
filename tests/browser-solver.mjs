@@ -14,7 +14,7 @@ import '../scripts/build.mjs';
 const h=await harness({course:true,staticAssets:true});let browser;
 try{
   const admin=await h.login();assert((await h.mutation('restore',{backup:backup()},admin.cookie)).ok);
-  const source={schemaVersion:1,uiVersion:3,school:{name:'가상학교',year:2026,semester:2,grades:[1,2,3].map(grade=>({grade,classCount:grade===3?1:0,movingCount:1}))},departments:[{id:'test',name:'가상교과군',status:'draft'}],teachers:[],courses:[],groups:[],assignments:[],unmapped:[],history:[],departmentRevisions:{test:7}};
+  const source={schemaVersion:1,uiVersion:3,school:{name:'가상학교',year:2027,semester:1,grades:[1,2,3].map(grade=>({grade,classCount:grade===3?1:0,movingCount:1}))},departments:[{id:'test',name:'가상교과군',status:'draft'}],teachers:[],courses:[],groups:[],assignments:[],unmapped:[],history:[],departmentRevisions:{test:7}};
   const teacher=C.addTeacher(source,'test','가상강사');
   const course=C.addCourse(source,{deptId:'test',name:'가상과목',grade:3,baseHours:31});
   const group=C.addGroup(source,course.id,'3-1','homeroom',31);C.setAssignment(source,group.slots[0].id,teacher.id,31);
@@ -36,7 +36,9 @@ try{
   page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().includes('/api/'))requests.push(new URL(r.url()).pathname);if(r.url().endsWith('.wasm'))wasmRequests.push(r.url());});
   await page.goto(base+'/solver.html');assert.equal(new URL(page.url()).pathname,'/solver');assert.equal(await page.evaluate(()=>crossOriginIsolated),true);
   await page.locator('#login:visible').waitFor();await page.locator('#password').fill('1234');await page.locator('#login button').click();
-  await page.locator('#run:enabled').waitFor();assert.match(await page.locator('#validation').innerText(),/점검 통과/);
+  await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#validation').innerText(),'2027-1 · 점검 통과');
+  assert(await page.getByText('통합시간표 2026-2',{exact:true}).isVisible());
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await page.locator('#allocation-stats .stat').count(),10);
   assert.equal(await page.locator('#preset').inputValue(),'normal');
