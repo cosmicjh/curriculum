@@ -91,6 +91,18 @@ def cases():
     ]
     yield 'coupled-sections', m, {'calendar': [[0,2], [1,2], [2,2]]}
 
+    m = copy.deepcopy(base)
+    m['teachers'].append('가상강사2')
+    m['gangsa'].append('가상강사2')
+    m['blocks'] = [dict(m['blocks'][0], grade='3', block='3A', div='3A1', blockLen=1, hours=1)]
+    m['bans'] = [dict(grade='1', cls='1', subject='반수업', teacher=t, hours=n)
+                 for t,n in zip(m['teachers'], (1,2))]
+    calendar = [[0,4], [1,4], [2,4]]
+    yield 'teacher-day-hours', m, {
+        'calendar':calendar, 'teacherAvailability':{'가상강사':calendar},
+        'teacherDayHours':{'가상강사':[0,2,None,0,None]},
+    }
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -144,6 +156,8 @@ def export(raw, overrides, target, name, previous=None):
     variants.append(broken)
     write('checker.json',[dict(result=r,expected=checker.check(m,r,o)) for r in variants])
     write('stages.json',dict(bestPlaced=best_placed,bestMax=0))
+    if name == 'teacher-day-hours':
+        write_teacher_day_hours_cases(m, o, result, write)
     if name == 'rule-params':
         write_rule_params_cases(m, o, result, write)
         disabled = dict(o, rules={**o.get('rules', {}), 'teacherAvailability':False})
@@ -152,6 +166,34 @@ def export(raw, overrides, target, name, previous=None):
         path=target/'availability-off.bin';assert cm.export_to_file(str(path))
         write('availability-off.json', MessageToDict(cp_model_pb2.CpModelProto.FromString(path.read_bytes())))
         path.unlink()
+
+
+def write_teacher_day_hours_cases(m, options, result, write):
+    t = '가상강사'
+    wrong_day = {'teacherDayHours':{t:[0,0,None,0,None]}}
+    disabled = dict(wrong_day, rules={'teacherAvailability':False})
+    negative = checker.check(m, result, dict(options, **wrong_day))
+    ignored = checker.check(m, result, dict(options, **disabled))
+    assert negative['errors'] == ['교사 요일 수업 시간'] and ignored['ok']
+    write('rule-checks.json', [dict(options=overrides,result=result,expected=report)
+                              for overrides,report in ((wrong_day,negative),(disabled,ignored))])
+
+    invalid = [
+        {'teacherDayHours':None}, {'teacherDayHours':{t:[0,1]}},
+        *({'teacherDayHours':{t:[n,None,None,None,None]}} for n in (-1,8,True,1.5,'1')),
+        {'teacherDayHours':{'가상강사2':[0,None,None,None,None]}},
+        {'teacherDayHours':{t:[0,2,None,1,None]}},  # No Thursday lesson cells
+        {'teacherDayHours':{t:[0,3,None,None,None]}},  # Two real times across grade 1 and 3
+        {'teacherDayHours':{t:[1,2,None,None,None]}},  # Above the weekly allocation
+        {'teacherDayHours':{t:[0,1,0,None,None]}},  # All active days specified, too few hours
+        {'teacherAvailability':{t:[[1,4]]}, 'teacherDayHours':{t:[1,None,None,None,None]}},
+    ]
+    checks = []
+    for overrides in invalid + [dict(case, rules={'teacherAvailability':False}) for case in invalid[8:]]:
+        _,_,errors = validate(m, dict(options, **overrides))
+        assert bool(errors) == ('rules' not in overrides), (overrides,errors)
+        checks.append(dict(options=overrides,errors=errors))
+    write('validation.json', checks)
 
 
 def write_rule_params_cases(m, options, result, write):

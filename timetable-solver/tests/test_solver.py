@@ -121,6 +121,37 @@ class EngineTests(unittest.TestCase):
         self.assertIn('수업 시간 범위',check(m,bad,o)['errors'])
         self.assertTrue(check(m,valid,o)['ok'])
 
+    def test_teacher_day_hours_validation_and_result(self):
+        folder = Path('modules/allocation/tests/fixtures/timetable-cpsat/teacher-day-hours')
+        source = read_json(folder/'input.json')
+        model,options = self.normalized(source['model'], source['options'])
+        for case in read_json(folder/'validation.json'):
+            with self.subTest(options=case['options']):
+                self.assertEqual(validate(source['model'], dict(source['options'], **case['options']))[2], case['errors'])
+        valid = read_json(folder/'checker.json')[0]['result']
+        self.assertTrue(check(model, valid, options)['ok'])
+        for case in read_json(folder/'rule-checks.json'):
+            self.assertEqual(check(model, case['result'], dict(options, **case['options'])), case['expected'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for specified in (options['teacherDayHours'], {'가상강사':[None]*5}):
+                settings = dict(source['options'], teacherDayHours=specified)
+                result = run(source['model'], settings, out, limits=(5,0,0))
+                self.assertEqual(result['status'], 'SUCCESS')
+                workbook = openpyxl.load_workbook(out/'result.xlsx', read_only=True)
+                try:
+                    saved = next(json.loads(v) for k,v in workbook['검증 요약'].values if k == '옵션')
+                finally:
+                    workbook.close()
+                self.assertEqual(saved, result['options'])
+                if specified == options['teacherDayHours']:
+                    self.assertEqual(saved['teacherDayHours'], specified)
+                    lessons = [row for row in result['BAN_PLACE']+result['SEC_PLACE'] if row['t'] == '가상강사']
+                    self.assertEqual([row['d'] for row in lessons], [1,1])
+                else:
+                    self.assertNotIn('teacherDayHours', saved)
+
     def test_new_cell_options_reject_duplicates_and_legacy_cells_normalize(self):
         source=read_json(Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params/input.json'))
         raw,options=source['model'],source['options']

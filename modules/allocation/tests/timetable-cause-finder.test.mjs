@@ -215,6 +215,31 @@ test('expands availability to preserve exemptions and excludes individual instru
   ]);
 });
 
+test('relaxes exact day hours even when availability already includes every cell',async()=>{
+  const [first,second]=teachers;
+  const calendar=[[0,2],[1,2]];
+  const teacherDayHours={[first]:[1,null,null,null,null],[second]:[null,1,null,null,null]};
+  const teacherAvailability={[first]:calendar,[second]:calendar};
+  for(const active of [true,false]){
+    const original=options(active?['teacherAvailability']:[],{calendar,teacherAvailability,teacherDayHours});
+    let sawRequired=false,sawOtherRetained=false;
+    const report=await findTimetableCauses(model,original,{
+      solve:(_,probe)=>{
+        if(!Object.keys(probe.teacherDayHours).length)sawRequired=true;
+        if(!Object.hasOwn(probe.teacherDayHours,first)&&Object.hasOwn(probe.teacherDayHours,second)){
+          sawOtherRetained=true;
+          assert.deepEqual(probe.teacherAvailability,teacherAvailability);
+        }
+        return status(Object.hasOwn(probe.teacherDayHours,first));
+      }
+    });
+    assert(sawRequired);
+    assert.equal(sawOtherRetained,active);
+    if(active)assert.deepEqual(report.causes[0].groups,[[first]]);
+    else assert.deepEqual(report.causes,[]);
+  }
+});
+
 test('removes lead teachers, dependent rows and individual block bans',async()=>{
   const dependents=model.bans.map(({subject})=>({subject,follows:['가상선택']}));
   const original=options(['leadFridayFirst','dependents','blockTimeBan'],{

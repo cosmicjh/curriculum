@@ -58,6 +58,19 @@ for(const name of (await readdir(root,{withFileTypes:true})).filter(entry=>entry
     for(const c of cases)assert.deepEqual(checkTimetable(v.model,c.result,v.options),c.expected);
   });
 }
+test('teacher day-hours share Python input errors and checker violations',async()=>{
+  const dir=new URL('teacher-day-hours/',root),input=await json(new URL('input.json',dir));
+  const {model,options}=validateModel(input.model,input.options);
+  for(const {options:override,errors} of await json(new URL('validation.json',dir))){
+    assert.deepEqual(validateModel(input.model,{...input.options,...override}).errors,errors,JSON.stringify(override));
+  }
+  for(const {options:override,result,expected} of await json(new URL('rule-checks.json',dir))){
+    assert.deepEqual(checkTimetable(model,result,{...options,...override}),expected);
+  }
+  const result=await solveTimetable(input.model,{...input.options,teacherDayHours:{가상강사:Array(5).fill(null)}},api,{limits:[5,0,0],workers:1});
+  assert.equal(result.status,'SUCCESS');
+  assert.equal(Object.hasOwn(result.options,'teacherDayHours'),false);
+});
 const paramDir=new URL('rule-params/',root);
 const params=await json(new URL('input.json',paramDir));
 const paramsOff={...params.options,rules:{teacherAvailability:false}};

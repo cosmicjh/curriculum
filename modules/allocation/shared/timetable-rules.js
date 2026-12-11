@@ -46,6 +46,11 @@ export function calendarDays(cells=DEFAULT_CALENDAR){
 export function realPeriods(periods){
   return periods.flatMap(p=>p===4?[4,5]:[RT['1'][p]]);
 }
+export function realTimeCounts(cells,grades){
+  const times=DAYS.map(()=>new Set());
+  for(const [d,p] of cells)for(const grade of grades)times[d].add(RT[grade][p]);
+  return times.map(day=>day.size);
+}
 export function firstLastPeriods(byDay,firstLast){
   return [['f1',1,1,firstLast.first],['f7',7,8,firstLast.last]].map(([tag,p,rt,range])=>
     [tag,byDay.flatMap((ps,d)=>ps.includes(p)?[d]:[]),rt,range]);
@@ -88,7 +93,7 @@ export function parameterDefaults(model,calendar=DEFAULT_CALENDAR){
     firstLastDays:FIRST_LAST,dailyMin:2,dailyMax:DAILY_MAX,
     splitSubjects:[...new Set(model.bans.filter(r=>r.art===true&&!ineligible.has(r.subject)).map(r=>r.subject))],
     fixedPlacements:career.map(subject=>({grade:'3',subject,cells:friday})),
-    teacherAvailability:{},
+    teacherAvailability:{},teacherDayHours:{},
   };
 }
 export function resultParameters(model,options){

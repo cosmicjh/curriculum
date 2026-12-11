@@ -1,6 +1,6 @@
 // CP-SAT is injected: the browser and Node load different runtime entry points.
 import {checkTimetable} from './timetable-checker.js';
-import {DEFAULT_CALENDAR,GRID,DAYS,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,coupledSectionGroups,ineligibleSplitSubjects,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
+import {DEFAULT_CALENDAR,GRID,DAYS,RT,calendarDays,realPeriods,realTimeCounts,firstLastPeriods,hasCell,coupledSectionGroups,ineligibleSplitSubjects,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
 
 export {PBD,RT} from './timetable-rules.js';
 const key=(...parts)=>JSON.stringify(parts);
@@ -115,6 +115,14 @@ export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
     }le(sum(dus),N);
   }
   const occ=new Map();for(const [[t,d,rt],vs] of entries(raw())){const b=cm.newBoolVar(`oc_${t}_${d}_${rt}`);cm.addMaxEquality(b,vs);set(occ,[t,d,rt],b);}
+  if(rules.teacherAvailability!==false&&options.teacherDayHours){
+    for(const t of m.teachers)if(Object.hasOwn(options.teacherDayHours,t)){
+      for(const [d,n] of options.teacherDayHours[t].entries())if(n!==null){
+        const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);
+        if(daily.length||n!==0)eq(sum(daily),n);
+      }
+    }
+  }
   if(rules.lunchBreak!==false)for(const t of m.teachers){if(m.gangsa.includes(t))continue;for(let d=0;d<5;d++){const a=get(occ,t,d,4),b=get(occ,t,d,5);if(a&&b)le(sum([a,b]),1);}}
   const runs4=rules.maxRun3===false?[]:chains(4,rules.lunchBreak===false);
   for(const t of m.teachers){
@@ -300,6 +308,30 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
     const available=Object.hasOwn(options,'teacherAvailability')?options.teacherAvailability:{};
     if(!object(available)||Object.entries(available).some(([t,cs])=>!m.teachers.includes(t)||!validCells(cs)))errors.push('교사별 배치 가능 칸은 등록 교사별 수업 칸 배열이어야 합니다.');
     else if(!draft&&options.rules?.teacherAvailability!==false)for(const [teacher,cells] of Object.entries(available))if(!cells.length&&totals.has(teacher))errors.push(teacher+': 배치 가능 칸이 수업 칸 안에 없습니다.');
+    if(!errors.length&&Object.hasOwn(options,'teacherDayHours')){
+      const hours=options.teacherDayHours;
+      if(!object(hours)||Object.entries(hours).some(([t,ns])=>!Object.hasOwn(available,t)||!Array.isArray(ns)||ns.length!==5||[...ns].some(n=>n!==null&&!range(n,0,7)))){
+        errors.push('요일별 수업 시간은 배치 가능 칸에 등록한 교사별 0~7 정수 또는 null 5개여야 합니다.');
+      }else{
+        options.teacherDayHours=Object.fromEntries(Object.entries(hours).filter(([,ns])=>ns.some(n=>n!==null)));
+        if(!draft&&options.rules?.teacherAvailability!==false){
+          const grades=new Map(Object.keys(options.teacherDayHours).map(t=>[t,new Set()]));
+          for(const {teacher,grade} of [...m.blocks,...m.bans])grades.get(teacher)?.add(grade);
+          const activeDays=calendarDays(calendar);
+          for(const t of m.teachers)if(grades.has(t)){
+            const ns=hours[t],capacity=realTimeCounts(available[t],grades.get(t)),weekly=totals.get(t)??0;
+            for(const [d,n] of ns.entries()){
+              if(n!==null&&n>capacity[d])errors.push(`${t} ${DAYS[d]}요일: 지정한 수업 시간이 배치 가능한 실시간 수를 초과합니다.`);
+            }
+            const total=ns.reduce((sum,n)=>sum+(n??0),0);
+            if(total>weekly)errors.push(`${t}: 지정한 요일별 수업 시간 합이 주 시수를 초과합니다.`);
+            else if(total!==weekly&&activeDays.every((ps,d)=>!ps.length||ns[d]!==null)){
+              errors.push(`${t}: 수업 칸이 있는 모든 요일의 지정 시간 합이 주 시수와 다릅니다.`);
+            }
+          }
+        }
+      }
+    }
     if(!errors.length&&!draft&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
       const restricted=options.rules?.teacherAvailability===false?{}:available;
       const hasApplicableTeacher=[...totals.keys()].some(t=>!m.gangsa.includes(t)&&!Object.hasOwn(restricted,t));

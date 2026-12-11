@@ -130,6 +130,10 @@ def check(model, result, options):
     scores = {}
     for t in model['teachers']:
         actual = {(d,rt) for name,d,rt in occupancy if name == t}
+        daily = [sum(day == d for day,rt in actual) for d in range(5)]
+        if rules.get('teacherAvailability', True):
+            require(all(n is None or n == daily[d] for d,n in enumerate(options.get('teacherDayHours', {}).get(t, ()))),
+                    '교사 요일 수업 시간')
         if t in gangsa:
             limit = options.get('gangsaDayCount', {}).get(t,5)
             require(len({d for d,rt in actual}) <= limit, '강사 출근일수 상한')
@@ -143,7 +147,6 @@ def check(model, result, options):
                 require(minimum <= n <= maximum, '일반교사 1·7교시 일수')
             if any((d,rt) in candidates for d in days):
                 endpoint_score += n-minimum
-        daily = [sum(day == d for day,rt in actual) for d in range(5)]
         for d, maximum in enumerate(maxima):
             if any(day == d for day,rt in candidates):
                 require((restricted or not rules.get('dailyMin', True) or options.get('dailyMin', defaults['dailyMin']) <= daily[d]) and
