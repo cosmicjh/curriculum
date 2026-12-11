@@ -2,7 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 import json
-from .calendar import GRID, CELLS, DAYS, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults, ineligible_split_subjects
+from .calendar import GRID, CELLS, DAYS, RT, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults, ineligible_split_subjects
 
 POLICY_RULE_IDS = (
     'leadFridayFirst', 'teacherAvailability', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
@@ -220,6 +220,40 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
                 for teacher, cells in available.items():
                     if not cells and teacher in totals:
                         errors.append(f'{teacher}: 배치 가능 칸이 수업 칸 안에 없습니다.')
+        if not errors and 'teacherDayHours' in options:
+            hours = options['teacherDayHours']
+            if not isinstance(hours, dict) or any(
+                t not in available or not isinstance(ns, list) or len(ns) != 5
+                or any(n is not None and (not is_int(n) or not 0 <= n <= 7) for n in ns)
+                for t, ns in hours.items()
+            ):
+                errors.append('요일별 수업 시간은 배치 가능 칸에 등록한 교사별 0~7 정수 또는 null 5개여야 합니다.')
+            else:
+                options['teacherDayHours'] = {
+                    t: [None if n is None else int(n) for n in ns]
+                    for t, ns in hours.items() if any(n is not None for n in ns)
+                }
+                if rules.get('teacherAvailability', True):
+                    grades = {t:set() for t in options['teacherDayHours']}
+                    for row in m['blocks'] + m['bans']:
+                        if row['teacher'] in grades:
+                            grades[row['teacher']].add(row['grade'])
+                    active_days = {d for d,p in calendar}
+                    for t in m['teachers']:
+                        if t not in grades:
+                            continue
+                        ns = options['teacherDayHours'][t]
+                        times = [set() for day in DAYS]
+                        for d,p in available[t]:
+                            times[int(d)].update(RT[g][int(p)] for g in grades[t])
+                        for d,n in enumerate(ns):
+                            if n is not None and n > len(times[d]):
+                                errors.append(f'{t} {DAYS[d]}요일: 지정한 수업 시간이 배치 가능한 실시간 수를 초과합니다.')
+                        total = sum(n for n in ns if n is not None)
+                        if total > totals[t]:
+                            errors.append(f'{t}: 지정한 요일별 수업 시간 합이 주 시수를 초과합니다.')
+                        elif total != totals[t] and all(ns[d] is not None for d in active_days):
+                            errors.append(f'{t}: 수업 칸이 있는 모든 요일의 지정 시간 합이 주 시수와 다릅니다.')
         if not errors and rules.get('dailyMin', True) and rules.get('dailyMax', True):
             restricted = available if rules.get('teacherAvailability', True) else {}
             if any(teacher not in m['gangsa'] and teacher not in restricted for teacher in totals):

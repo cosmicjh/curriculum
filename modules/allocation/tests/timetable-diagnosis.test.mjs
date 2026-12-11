@@ -79,6 +79,18 @@ test('teacher availability counts distinct real times across assigned grades and
   assert.deepEqual(diagnose(rows,{...opts,teacherAvailability:{[teacher]:[[0,4],[1,4]]}}),[]);
 });
 
+test('exact day hours warn about enabled general teacher and instructor limits',()=>{
+  const opts={calendar:twoDays,teacherAvailability:{[teacher]:twoDays},
+    teacherDayHours:{[teacher]:[2,null,null,1,null]},rules:{teacherAvailability:true,dailyMax:true},dailyMax:[1,7,7,2,7]};
+  expectWarning(diagnose([ban(3)],opts),teacher,/월요일 지정 2시간.*최대 1시간/);
+  assert.deepEqual(diagnose([ban(3)],{...opts,rules:{teacherAvailability:true}}),[]);
+  assert.deepEqual(diagnose([ban(3)],{...opts,rules:{dailyMax:true}}),[]);
+  const instructor={...opts,gangsa:[teacher],gangsaDayCount:{[teacher]:1}};
+  expectWarning(diagnose([ban(3)],instructor),teacher,/출근 2일.*상한 1일/);
+  assert.deepEqual(diagnose([ban(3)],{...instructor,gangsaDayCount:{}}),[]);
+  assert.deepEqual(diagnose([ban(3)],{...instructor,rules:{}}),[]);
+});
+
 test('instructor day cap uses the largest active real-time days for the grades taught',()=>{
   const opts={calendar:[[0,2],[2,3],[2,4]],gangsa:[teacher],gangsaDayCount:{[teacher]:1}};
   const fields={blocks:[block(1)]};

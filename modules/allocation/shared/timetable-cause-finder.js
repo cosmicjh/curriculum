@@ -30,7 +30,7 @@ function ruleItems(rule,model,options,splitExempt,blockBanRows){
     case 'careerFridayFirst': return options.fixedPlacements.map(({grade,subject,cells},id)=>({id,label:grade+'학년 '+subject+' · '+cellsLabel(cells)}));
     case 'dependents': return options.dependents.map(({subject,follows},id)=>({id,label:subject+' ← '+follows.join(', ')}));
     case 'blockTimeBan': return blockBanRows.map(({block,cells},id)=>({id,label:block+' · '+cellsLabel(cells)}));
-    case 'teacherAvailability': return identified(Object.keys(options.teacherAvailability).filter(t=>options.teacherAvailability[t].length<options.calendar.length));
+    case 'teacherAvailability': return identified(Object.keys(options.teacherAvailability).filter(t=>options.teacherAvailability[t].length<options.calendar.length||Object.hasOwn(options.teacherDayHours,t)));
     case 'gangsaDayCount': return identified(Object.keys(options.gangsaDayCount));
   }
 }
@@ -44,7 +44,8 @@ function relaxItems(rule,options,skip,blockBanRows){
     case 'dependents': return {dependents:omitRows(options.dependents,skip)};
     case 'blockTimeBan': return {blockTimeBan:mergeBlockBanRows(omitRows(blockBanRows,skip))};
     case 'teacherAvailability': return {
-      teacherAvailability:{...options.teacherAvailability,...Object.fromEntries(skip.map(t=>[t,options.calendar]))}
+      teacherAvailability:{...options.teacherAvailability,...Object.fromEntries(skip.map(t=>[t,options.calendar]))},
+      teacherDayHours:omitKeys(options.teacherDayHours,skip)
     };
     case 'gangsaDayCount': return {gangsaDayCount:omitKeys(options.gangsaDayCount,skip)};
   }
@@ -74,6 +75,7 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
       ...settings,
       rules:Object.fromEntries(POLICY_RULES.map(({id})=>[id,id==='teacherAvailability'?hasAvailability:has(id)])),
       teacherAvailability:has('teacherAvailability')?availability:Object.fromEntries(Object.keys(availability).map(t=>[t,calendar])),
+      teacherDayHours:has('teacherAvailability')?settings.teacherDayHours:{},
       gangsaDayCount:has('gangsaDayCount')?settings.gangsaDayCount:{},
       ...relaxed
     };
@@ -90,10 +92,11 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   if(await check([],'필수 규칙')==='infeasible')return report('required');
   if(!enabled.length)return report('undetermined');
   const itemSettings={...settings,teacherAvailability:availability};
+  const singleRuleWarnings=warnings.filter(warning=>!warning.requiresRuleCombination);
   const alone=[];
   for(const rule of enabled){
     const items=ruleItems(rule.id,model,itemSettings,splitExempt,blockRows);
-    const seeds=items.filter(({id})=>warnings.some(warning=>warning.rule===rule.id&&warning.item===id));
+    const seeds=items.filter(({id})=>singleRuleWarnings.some(warning=>warning.rule===rule.id&&warning.item===id));
     if(!seeds.length&&await check([rule],rule.name)!=='infeasible')continue;
     if(!items.length)return report('required');
     alone.push({rule,items,seeds});

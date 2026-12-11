@@ -48,5 +48,5 @@ def parameter_defaults(model, cells=CELLS):
         firstLastDays=FIRST_LAST, dailyMin=2, dailyMax=DAILY_MAX,
         splitSubjects=list(dict.fromkeys(r['subject'] for r in bans if r.get('art') is True and r['subject'] not in ineligible)),
         fixedPlacements=[dict(grade='3', subject=sub, cells=friday) for sub in career],
-        teacherAvailability={},
+        teacherAvailability={}, teacherDayHours={},
     )

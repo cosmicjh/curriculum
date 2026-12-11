@@ -83,7 +83,7 @@ try{
   await page.getByLabel('1교시 최소',{exact:true}).selectOption('1');
   await page.getByLabel('수 최대',{exact:true}).selectOption('4');
   await page.locator('button[data-add="teacher"]').click();
-  await page.locator('[data-teacher-row] select').selectOption('가상강사');
+  await page.locator('[data-availability-teacher]').selectOption('가상강사');
   assert.match(await page.locator('#issues').innerText(),/배치 가능 칸이 수업 칸 안에 없습니다/);
   assert.equal(await page.locator('#run').isDisabled(),true);
   await page.getByRole('button',{name:'교사 배치 가능 칸 삭제'}).click();
@@ -106,6 +106,21 @@ try{
   assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
   assert.match(await page.locator('#summary-work').innerText(),/세부값 변경/);
   const teacherRows=page.locator('[data-teacher-row]'),fixedRows=page.locator('[data-fixed]');
+  const teacherDays=teacherRows.first(),wednesday=teacherDays.locator('button[data-toggle-day="2"]');
+  assert.equal(await wednesday.getAttribute('aria-label'),'수요일 전체 해제');
+  await wednesday.press('Enter');
+  assert.equal(await teacherDays.locator('[data-cell][value^="2,"]:checked').count(),0);
+  assert.equal(await wednesday.getAttribute('aria-label'),'수요일 전체 선택');
+  await wednesday.press('Space');
+  assert.equal(await teacherDays.locator('[data-cell][value^="2,"]:checked').count(),3);
+  assert(await teacherDays.getByLabel('교사 배치 가능 칸 수 4교시',{exact:true}).isDisabled());
+  assert.equal(await teacherDays.getByLabel('교사 배치 가능 칸 수 4교시',{exact:true}).isChecked(),false);
+  const exactDays=[7,7,3,7,7],dayHours=teacherDays.locator('[data-day-hours]');
+  assert.deepEqual(await dayHours.first().locator('option').allTextContents(),['지정 없음','0','1','2','3','4','5','6','7']);
+  await dayHours.nth(2).selectOption('4');
+  assert.equal(await page.locator('#run').isDisabled(),true);
+  assert.match(await page.locator('#issues').innerText(),/수요일: 지정한 수업 시간이 배치 가능한 실시간 수를 초과/);
+  for(const [d,n] of exactDays.entries())await dayHours.nth(d).selectOption(String(n));
   await page.locator('button[data-add="teacher"]').click();
   await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).check();
   await page.locator('button[data-add="fixed"]').click();
@@ -128,19 +143,20 @@ try{
   const instructorDays=page.getByLabel('가상강사 주당 출근 일수');
   await resizeViewport(page,{width:390,height:844});
   await instructorDays.selectOption('1');
-  assert.equal(await diagnosis.locator('summary').innerText(),'진단 경고 1건');
+  assert.equal(await diagnosis.locator('summary').innerText(),'진단 경고 2건');
   await diagnosis.locator('summary').focus();await page.keyboard.press('Enter');
-  const warning=diagnosis.getByRole('listitem');
+  const warning=diagnosis.getByRole('listitem').filter({hasText:'실시간 7개'});
+  assert.match(await diagnosis.getByRole('listitem').filter({hasText:'출근 5일'}).innerText(),/출근 5일이 상한 1일을 초과/);
   assert(await warning.isVisible());
   assert.match(await warning.innerText(),/가상강사.*주 31시간.*실시간 7개.*출근 가능 일수를 늘리세요/);
-  assert.equal(await runDiagnosis.innerText(),'진단 경고 1건 · 해가 없을 수 있습니다');
+  assert.equal(await runDiagnosis.innerText(),'진단 경고 2건 · 해가 없을 수 있습니다');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await mkdir('test-results',{recursive:true});
   await diagnosis.screenshot({path:'test-results/browser-solver-diagnosis.png'});
   assert(await page.locator('#run').isEnabled());
   await page.locator('#run').click();
   await page.waitForFunction(()=>document.getElementById('message').textContent.includes('INFEASIBLE'),{},{timeout:60000});
-  assert.match(await page.locator('#message').innerText(),/진단 경고 1건.*1단계 배당 점검/);
+  assert.match(await page.locator('#message').innerText(),/진단 경고 2건.*1단계 배당 점검/);
   await instructorDays.selectOption('0');
   assert(await diagnosis.isHidden());
   assert.equal(await runDiagnosis.innerText(),'');
@@ -212,7 +228,7 @@ try{
   await resizeViewport(page,{width:1440,height:960});
   assert.equal(await page.locator('#run').evaluate(run=>{
     run.click();
-    return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,#settings,#block-add')].every(control=>control.disabled);
+    return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,[data-toggle-day],[data-day-hours],#settings,#block-add')].every(control=>control.disabled);
   }),true);
   await page.waitForFunction(()=>document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
   await page.waitForFunction(()=>document.getElementById('storage-status').textContent.includes('저장했습니다'));
@@ -227,9 +243,13 @@ try{
   assert.equal(result.options.dailyMax[2],4);
   assert.equal(result.options.fixedPlacements.length,1);
   assert.deepEqual(Object.keys(result.options.teacherAvailability),['가상강사']);
+  assert.deepEqual(result.options.teacherDayHours,{가상강사:exactDays});
+  assert.deepEqual(exactDays.map((_,d)=>result.BAN_PLACE.filter(row=>row.d===d).length),exactDays);
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
   const workbook=await page.evaluate(bytes=>{const wb=XLSX.read(new Uint8Array(bytes),{type:'array',cellStyles:true});return {names:wb.SheetNames,data:wb.SheetNames.map(name=>({rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}),widths:wb.Sheets[name]['!cols'].map(c=>c.wch)}))};},bytes);
+  const excelOptions=workbook.data[3].rows.find(([label])=>label==='옵션')[1];
+  assert.deepEqual(JSON.parse(excelOptions).teacherDayHours,{가상강사:exactDays});
   const expected=workbookData(model,result);assert.deepEqual(workbook.names,expected.map(s=>s.name));
   for(let i=0;i<4;i++){
     const trim=rows=>{const copy=rows.map(r=>{const x=[...r];while(x.at(-1)==='')x.pop();return x;});while(!copy.at(-1)?.length)copy.pop();return copy;};
@@ -244,6 +264,8 @@ try{
   assert(await teacherRows.last().isVisible());
   assert(await fixedRows.last().isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert((await wednesday.boundingBox()).height>=44);
+  assert((await dayHours.first().boundingBox()).height>=44);
   await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
   for(const [id,value] of Object.entries({startLimit:'',limit3:'-1',workers:'0'}))await page.locator('#'+id).fill(value);
   assert.equal(await page.locator('#run').isDisabled(),true);
@@ -258,8 +280,10 @@ try{
   assert.equal(await outsideLeadCell.isDisabled(),true);
   assert.equal(await outsideLeadCell.isChecked(),false);
   assert.equal(await teacherRows.count(),2);
-  assert.equal(await teacherRows.first().locator('select').inputValue(),'가상강사');
-  assert.equal(await teacherRows.last().locator('select').inputValue(),'');
+  assert.equal(await teacherRows.first().locator('[data-availability-teacher]').inputValue(),'가상강사');
+  assert.equal(await teacherRows.last().locator('[data-availability-teacher]').inputValue(),'');
+  assert.deepEqual(await dayHours.evaluateAll(items=>items.map(el=>Number(el.value))),exactDays);
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('timetable.solver.settings:2027-1')).options.teacherDayHours),{가상강사:exactDays});
   assert.equal(await teacherRows.last().getByLabel('교사 배치 가능 칸 월 1교시',{exact:true}).isChecked(),true);
   assert.equal(await fixedRows.count(),2);
   assert.equal(await fixedRows.first().locator('[data-fixed-subject]').inputValue(),'가상과목');
@@ -288,7 +312,21 @@ try{
   S.invalidateParts(source);
   await h.sql("UPDATE ca_sheets SET payload=?,revision=8 WHERE id='test'",JSON.stringify(S.departmentPart(source,'test')));
   await page.locator('#reload').click();
-  await page.locator('#run:enabled').waitFor();
+  await page.locator('#issues').getByText(/지정한 요일별 수업 시간 합이 주 시수를 초과합니다/).waitFor();
+  assert(await page.locator('#run').isDisabled());
+  if(!await roles.evaluate(el=>el.closest('details').open))await roles.click();
+  // The restored role settings predate the three new instructors.
+  for(const hours of [1,2,3])await page.locator('#gangsa').getByLabel('가상강사'+hours,{exact:true}).check();
+  const recoveredHours=[6,6,3,6,7];
+  for(const day of [0,1,3])await dayHours.nth(day).selectOption(String(recoveredHours[day]));
+  await page.locator('#run').click();
+  await page.waitForFunction(()=>!document.getElementById('result-section').hidden
+    &&document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
+  const recoveredDownload=page.waitForEvent('download');await page.locator('#json').click();
+  const recovered=JSON.parse(await readFile(await (await recoveredDownload).path(),'utf8'));
+  assert.equal(recovered.status,'SUCCESS');
+  assert.deepEqual(recoveredHours.map((_,d)=>recovered.BAN_PLACE.filter(row=>row.d===d).length),recoveredHours);
+  assert.deepEqual(recovered.blockSlots.map(row=>row.d).sort(),[0,1,3]);
   assert.equal(await coupledCount.innerText(),'1개');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const placementSummary=page.locator('#summary-placement');
@@ -309,13 +347,17 @@ try{
         active.onmessage({data:{type:'result',result:{status:'INFEASIBLE',stages:[]}}});
         document.getElementById('cause-find').click();
         active.onmessage({data:{type:'cause-result',result:{kind:'single',unknown:0,timeouts:0,
-          causes:[{rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true}]}}});
+          causes:[
+            {rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true},
+            {rule:'teacherAvailability',name:'교사별 배치 가능 칸',groups:[['가상강사']],complete:true},
+          ]}}});
       }finally{window.Worker=NativeWorker;}
     });
     const advice=await causeResults.innerText();
     assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
     const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
     assert.equal(followUp.test(advice),enabled);
+    assert.match(advice,/요일별 수업 시간 지정값을 조정하거나 해제하세요\./);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
   for(const role of ['teacher','student']){
@@ -324,5 +366,5 @@ try{
     const other=await context.newPage();await other.goto(base+'/solver.html');await other.locator('#login:visible').waitFor();assert(await other.locator('#workspace').isHidden());assert(await other.locator('#run').isDisabled());await context.close();
   }
   assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login','logout'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
-  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, stale worker callbacks, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
+  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, stale worker callbacks, WASM solve/check, exact teacher day hours and day toggles at 390px, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
 }finally{await browser?.close();await h.close();}

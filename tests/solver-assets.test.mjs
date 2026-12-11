@@ -22,13 +22,16 @@ test('friendly controls serialize the existing solver option and run-setting for
     '#firstLastDays select':values(['1','3','2','5']),
     '#dailyMin select':values(['1']),
     '#dailyMax select':values(['4','5','3','5','6']),
-    '[data-teacher-row]':[block('가상부장',['1,2'])],
+    '[data-teacher-row]':[{
+      ...block('가상부장',['1,2']),
+      querySelectorAll:selector=>values(selector==='[data-day-hours]'?['','1','0','','']:['1,2']),
+    }],
     '[data-fixed]':[{querySelectorAll:sel=>values(sel==='select'?['3','진로']:['1,2','4,7'])}],
     '[data-block]':[block('2A',['1,2','4,7']),block('2A',['1,2','3,3']),block('',[])],
   };
   const numbers={over4:'0',run3:'3',lunch:'6',firstlast:'10',startLimit:'0',limit1:'1800',limit2:'600',limit3:'120',workers:'4'};
   const root={querySelectorAll:selector=>selections[selector],querySelector:selector=>({'#calendar':row(['1,2','3,3','4,7']),'#leadExclusion':row(['4,7']),'#splitSubjects':{hasAttribute:()=>false}}[selector]??{value:numbers[selector.slice(1)]})};
-  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],rules:{leadFridayFirst:false,dailyMin:true},calendar:[[1,2],[3,3],[4,7]],leadExclusion:{cells:[[4,7]],exceptSubjects:['진로']},firstLastDays:{first:[1,3],last:[2,5]},dailyMin:1,dailyMax:[4,5,3,5,6],splitSubjects:['실습'],fixedPlacements:[{grade:'3',subject:'진로',cells:[[1,2],[4,7]]}],teacherAvailability:{가상부장:[[1,2]]},weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
+  assert.deepEqual(readRunSettings(root),{options:{buja:['가상부장'],gangsa:['가상강사','다른강사'],rules:{leadFridayFirst:false,dailyMin:true},calendar:[[1,2],[3,3],[4,7]],leadExclusion:{cells:[[4,7]],exceptSubjects:['진로']},firstLastDays:{first:[1,3],last:[2,5]},dailyMin:1,dailyMax:[4,5,3,5,6],splitSubjects:['실습'],fixedPlacements:[{grade:'3',subject:'진로',cells:[[1,2],[4,7]]}],teacherAvailability:{가상부장:[[1,2]]},teacherDayHours:{가상부장:[null,1,0,null,null]},weights:{over4:0,run3:3,lunch:6,firstlast:10},pairAllowList:['과목 하나','과목 둘'],gangsaDayCount:{가상강사:3},dependents:[{subject:'주과목',follows:['따르는 과목','다른 과목']}],blockTimeBan:{'2A':[[1,2],[4,7],[3,3]]},startLimit:0},limits:[1800,600,120],workers:4});
 });
 
 test('only CP-SAT runtimes ship, the server excludes browser solvers, and headers are scoped',async()=>{

@@ -248,6 +248,14 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     for (t,d,rt),vs in occ_raw.items():
         if not vs: continue
         b=cm.NewBoolVar(f'oc_{t}_{d}_{rt}'); cm.AddMaxEquality(b,vs); occ_t[(t,d,rt)]=b
+    if rules.get('teacherAvailability', True):
+        day_hours = options.get('teacherDayHours', {})
+        for t in m['teachers']:
+            for d,n in enumerate(day_hours.get(t, ())):
+                if n is not None:
+                    daily = [occ_t[t,d,rt] for rt in real_by_day[d] if (t,d,rt) in occ_t]
+                    if daily or n != 0:
+                        cm.Add(sum(daily) == n)
     # 점심 보장: 같은 날 4교시(1·2학년=rt4)와 4교시(3학년=rt5)를 동시에 맡으면 식사 불가 → 금지 (강사 제외)
     for t in m['teachers']:
         if t in gangsa or not rules.get('lunchBreak', True): continue
@@ -258,7 +266,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     # 학년 무관 실시간 슬롯(표시 4교시 분리 rt4/rt5 포함). 1교시=rt1, 7교시=rt8.
     runs4 = _chains(4, not rules.get('lunchBreak', True)) if rules.get('maxRun3', True) else []
     for t in m['teachers']:
-        if t in gangsa: continue   # 강사는 출근일수만 적용, 나머지 제약 전부 면제
+        if t in gangsa: continue   # 일반교사 근무 규칙은 강사에게 적용하지 않음
         restricted = t in available
         # 1교시·7교시별 수업일 수 범위
         if not restricted and rules.get('firstLastDays', True):

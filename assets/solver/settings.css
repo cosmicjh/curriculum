@@ -108,6 +108,26 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
 }
 
+.solver-shell .ban-grid [data-toggle-day] {
+  width: 100%;
+  padding-inline: 0;
+}
+
+.solver-shell .teacher-day-hours {
+  min-width: 0;
+  max-width: 480px;
+}
+
+.teacher-day-hours .setting-numbers {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .solver-shell .teacher-day-hours select {
+    min-height: 44px;
+  }
+}
+
 #calendar-status:empty {
   display: none;
 }
