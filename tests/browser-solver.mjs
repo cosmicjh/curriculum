@@ -44,14 +44,21 @@ try{
   assert(await page.getByText('통합시간표 2026-2',{exact:true}).isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
-  assert.equal(await page.locator('textarea').count(),0);assert.equal(await page.locator('#allocation-stats .stat').count(),10);
+  const allocationStats=page.locator('#allocation-stats .stat');
+  const coupledCount=allocationStats.filter({hasText:'2+1 결합'}).locator('strong');
+  assert.equal(await page.locator('textarea').count(),0);assert.equal(await allocationStats.count(),11);
+  assert.equal(await coupledCount.innerText(),'0쌍');
   assert.equal(await page.locator('#preset').inputValue(),'normal');
   const defaultWorkers=await page.locator('#workers').inputValue();
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
   assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),12);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
   assert.deepEqual(await panels.locator('.settings-summary').allTextContents().then(s=>s.slice(0,5)),
-    ['31칸','5개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
+    ['31칸','6개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
+  const required=panels.locator('summary').filter({hasText:'필수 규칙'});
+  await required.click();
+  assert(await panels.getByText('2+1 결합 분반 시간 분리',{exact:true}).isVisible());
+  await required.click();
   assert.match(await page.locator('#summary-weights').innerText(),/일별 시수 약함 \(1\)/);
   await roles.focus();await page.keyboard.press('Enter');await page.locator('#buja-search').fill('가상');
   await page.locator('input[name="buja"]').check();
@@ -158,6 +165,7 @@ try{
   assert.equal(await page.evaluate(()=>document.activeElement.id),'cause-summary');
   assert.match(await page.locator('#progress').getAttribute('data-cause-progress'),/\d+번째 확인 · /);
   assert.match(await causeResults.innerText(),/판정 불가 0건[\s\S]*부장 제외 칸[\s\S]*가상강사 설정을 조정하세요\./);
+  assert(await causeResults.getByText('교사 역할 → 부장 제외 칸에서 제외 칸을 줄이거나 위 교사의 부장 지정을 해제하세요.',{exact:true}).isVisible());
   assert.doesNotMatch(await causeResults.innerText(),/충돌이 더 있을 수 있습니다/);
   assert.equal(await leadRule.inputValue(),'true');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -268,6 +276,21 @@ try{
   await page.locator('#warm-clear').click();await page.locator('#warm-file').setInputFiles({name:'result.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(result))});await page.waitForFunction(()=>document.getElementById('warm-summary').textContent.includes('100%'));
   await page.locator('#run').click();await page.locator('#cancel').click();assert.match(await page.locator('#progress').innerText(),/취소/);assert(await page.locator('#run').isEnabled());await page.waitForTimeout(1000);assert.match(await page.locator('#progress').innerText(),/취소/);
   await h.sql("UPDATE ca_sheets SET payload=json_set(payload,'$.department.status','draft') WHERE id='test'");await page.locator('#reload').click();await page.waitForFunction(()=>document.getElementById('validation').textContent.includes('오류'));assert(await page.locator('#run').isDisabled());
+  C.changeStatus(source,'test','draft');
+  course.baseHours=28;group.slots[0].hours=28;C.setAssignment(source,group.slots[0].id,teacher.id,28);
+  for(const hours of [1,2,3]){
+    const instructor=C.addTeacher(source,'test','가상강사'+hours);
+    const moving=C.addCourse(source,{deptId:'test',name:'가상이동과목'+hours,grade:3,baseHours:hours});
+    const section=C.addGroup(source,moving.id,'3A','moving',hours);
+    C.setAssignment(source,section.slots[0].id,instructor.id,hours);
+  }
+  C.changeStatus(source,'test','submitted');C.changeStatus(source,'test','locked');
+  S.invalidateParts(source);
+  await h.sql("UPDATE ca_sheets SET payload=?,revision=8 WHERE id='test'",JSON.stringify(S.departmentPart(source,'test')));
+  await page.locator('#reload').click();
+  await page.locator('#run:enabled').waitFor();
+  assert.equal(await coupledCount.innerText(),'1쌍');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   for(const role of ['teacher','student']){
     const session=await h.login(role),context=await browser.newContext();
     await context.addCookies(session.cookie.split('; ').filter(Boolean).map(value=>{const i=value.indexOf('=');return {name:value.slice(0,i),value:value.slice(i+1),domain:'127.0.0.1',path:'/',secure:true,httpOnly:true,sameSite:'Strict'};}));

@@ -1,6 +1,7 @@
 """Independent result checker: never imports the CP-SAT engine."""
 from collections import Counter, defaultdict
 from .calendar import RT, calendar_cells, periods_by_day, first_last_periods, parameter_defaults
+from .rules import coupled_section_groups
 
 
 def chains(length, join_lunch=False):
@@ -60,6 +61,9 @@ def check(model, result, options):
         require(len(cells) == n and len({d for d,p in cells}) == n, '블록 슬롯 수/하루 1회')
     require(all(v == 1 for v in grade_block.values()), '동일 학년 블록 중복')
     occupancy, section_cells, cls_cells = Counter(), Counter(), Counter()
+    coupled_rows = {model['blocks'][i].get('rowId', f'blocks:{i}'): group
+                    for group, rows in enumerate(coupled_section_groups(model['blocks'])) for i in rows}
+    coupled_cells = Counter()
     hours, groups, moving = Counter(), defaultdict(list), set()
     for kind, key in (('blocks','SEC_PLACE'), ('bans','BAN_PLACE'), ('bans','UNPLACED')):
         for r in result.get(key, []):
@@ -82,6 +86,8 @@ def check(model, result, options):
                 if kind == 'blocks':
                     require((d,p) in slot_by[g,r['block']], '이동수업과 블록 슬롯 불일치')
                     section_cells[g,r['block'],r['div'],r['sub'],d,p] += 1
+                    if r['rowId'] in coupled_rows:
+                        coupled_cells[coupled_rows[r['rowId']],d,p] += 1
                     moving.add((g,r['sub'],d,p))
                 else:
                     cls_cells[g,r['cls'],d,p] += 1
@@ -97,6 +103,7 @@ def check(model, result, options):
                 errors.append('결과 행 형식/rowId 오류')
     require(all(v == 1 for v in occupancy.values()), '교사 실제 시간 중복')
     require(all(v == 1 for v in section_cells.values()), '동일 (div, 과목) 슬롯 중복')
+    require(all(v == 1 for v in coupled_cells.values()), '2+1 결합 분반 시간 중복')
     for rid, (_, row) in source.items():
         require(hours[rid] == row['hours'], '배당행 시수 불일치: ' + rid)
     classes = {(r['grade'],r['cls']) for r in model['bans']}

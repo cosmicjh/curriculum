@@ -12,6 +12,7 @@ export const REQUIRED_RULES=[
   '학급 수업 칸 빈칸·중복 없음',
   '블록 하루 1회·같은 학년 블록 중복 금지',
   '같은 세부분반·과목 슬롯 중복 금지',
+  '2+1 결합 분반 시간 분리',
   '배당 시수 일치',
 ];
 
@@ -48,6 +49,26 @@ export function realPeriods(periods){
 export function firstLastPeriods(byDay,firstLast){
   return [['f1',1,1,firstLast.first],['f7',7,8,firstLast.last]].map(([tag,p,rt,range])=>
     [tag,byDay.flatMap((ps,d)=>ps.includes(p)?[d]:[]),rt,range]);
+}
+export function coupledSectionGroups(blocks){
+  const sections=new Map();
+  for(const [i,{grade,block,div,blockLen,subject}] of blocks.entries()){
+    const key=JSON.stringify([grade,block,div]);
+    if(!sections.has(key))sections.set(key,{blockLen,subjects:new Map()});
+    const {subjects}=sections.get(key);
+    if(!subjects.has(subject))subjects.set(subject,[]);
+    subjects.get(subject).push(i);
+  }
+  const groups=[];
+  for(const {blockLen,subjects} of sections.values()){
+    const partial=[...subjects.values()]
+      .map(rows=>({rows,hours:rows.reduce((n,i)=>n+blocks[i].hours,0)}))
+      .filter(({hours})=>hours<blockLen);
+    if(partial.length>=2&&partial.reduce((n,{hours})=>n+hours,0)===blockLen){
+      groups.push(partial.flatMap(({rows})=>rows));
+    }
+  }
+  return groups;
 }
 export function ineligibleSplitSubjects(bans){
   const hours=new Map();

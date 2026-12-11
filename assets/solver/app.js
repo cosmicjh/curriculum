@@ -3,7 +3,7 @@ import {DEFAULT_OPTIONS,validateModel,validateWarmStart} from '../course-allocat
 import {checkTimetable} from '../course-allocation/shared/timetable-checker.js';
 import {diagnoseModel} from '../course-allocation/shared/timetable-diagnosis.js';
 import {mergeBlockBanRows} from '../course-allocation/shared/timetable-cause-finder.js';
-import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
+import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,coupledSectionGroups,ineligibleSplitSubjects,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
 import {teacherRows,makeWorkbook} from './excel.js';
 import {storedResult} from './storage.js';
 
@@ -208,7 +208,10 @@ function renderDiagnosis(warnings){
 }
 function renderStats(){
   if(!summaryModel)return;const m=summaryModel,total=rows=>rows.reduce((n,r)=>n+r.hours,0),blocks=g=>[...new Map(m.blocks.filter(r=>r.grade===g).map(r=>[r.block,r.blockLen])).values()];
-  const items=[['교사 수',m.teachers.length],['총 시수',total(m.bans)+total(m.blocks)],['반수업 시수',total(m.bans)],['이동수업 시수',total(m.blocks)],...['2','3'].map(g=>[g+'학년 블록',`${blocks(g).length}개 · ${blocks(g).reduce((a,b)=>a+b,0)}시간`]),['부장 수',model?document.querySelectorAll('input[name="buja"]:checked').length:m.buja.length],['강사 수',model?document.querySelectorAll('input[name="gangsa"]:checked').length:m.gangsa.length],['경고 수',issueCounts.warnings],['오류 수',issueCounts.errors]];
+  const items=[['교사 수',m.teachers.length],['총 시수',total(m.bans)+total(m.blocks)],['반수업 시수',total(m.bans)],['이동수업 시수',total(m.blocks)],
+    ...['2','3'].map(g=>[g+'학년 블록',`${blocks(g).length}개 · ${blocks(g).reduce((a,b)=>a+b,0)}시간`]),
+    ['2+1 결합',coupledSectionGroups(m.blocks).length+'쌍'],
+    ['부장 수',model?document.querySelectorAll('input[name="buja"]:checked').length:m.buja.length],['강사 수',model?document.querySelectorAll('input[name="gangsa"]:checked').length:m.gangsa.length],['경고 수',issueCounts.warnings],['오류 수',issueCounts.errors]];
   $('allocation-stats').innerHTML=items.map(([label,value])=>`<div class="stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
 }
 function filterTeachers(){
@@ -430,15 +433,19 @@ function renderCauses({kind,causes,unknown,timeouts}){
     undetermined:'원인을 판정하지 못했습니다.',
   }[kind];
   const advice={
-    gangsaDayCount:'출근 가능 일수를 늘리세요.',
-    teacherAvailability:'배치 가능 칸을 늘리세요.',
-    firstLastDays:'최소 일수를 줄이거나 교사별 배치 가능 칸을 지정하세요.',
-    dailyMin:'최소 시수를 낮추거나 교사별 배치 가능 칸을 지정하세요.',
-    dailyMax:'요일별 최대 시수를 늘리세요.',
-    artSplit:'해당 과목의 2+1 선택을 해제하세요.'+(causeInput.options.rules?.subjectOncePerDay!==false
-      ?' 해제 후 하루 1회 제한에 걸리면 하루 2회 허용 과목에 추가하거나 수업 칸을 늘리세요.':''),
-    careerFridayFirst:'고정 배치 칸을 늘리세요.',
-    blockTimeBan:'해당 블록의 금지 칸을 줄이세요.',
+    leadFridayFirst:'교사 역할 → 부장 제외 칸에서 제외 칸을 줄이거나 위 교사의 부장 지정을 해제하세요.',
+    gangsaDayCount:'교사 역할 → 주당 출근 일수에서 위 강사의 일수를 늘리거나 제한을 해제하세요.',
+    teacherAvailability:'교사 역할 → 교사별 배치 가능 칸에서 위 교사의 체크 칸을 늘리거나 그 줄을 삭제하세요.',
+    firstLastDays:'교사 근무 규칙 → 1·7교시 일수에서 위 교사에게 적용되는 최소 일수를 줄이거나 최대 일수를 늘리세요.',
+    dailyMin:'교사 근무 규칙 → 하루 최소 시수에서 위 교사에게 적용되는 최소 시수를 줄이세요.',
+    dailyMax:'교사 근무 규칙 → 하루 최대 시수에서 위 교사에게 적용되는 요일별 상한을 늘리세요.',
+    lunchBreak:'교사 근무 규칙 → 점심 보장에서 위 교사의 두 4교시 배치를 허용하려면 규칙을 끄세요.',
+    maxRun3:'교사 근무 규칙 → 최대 3연강에서 위 교사의 4연강 이상을 허용하려면 규칙을 끄세요.',
+    subjectOncePerDay:'과목·블록 배치 → 같은 과목 하루 1회에서 위 교사의 과목을 하루 2회 허용에 추가하거나 규칙을 끄세요.',
+    artSplit:'과목·블록 배치 → 2+1 반수업 과목에서 위 과목의 선택을 해제하세요.',
+    careerFridayFirst:'과목·블록 배치 → 고정 배치에서 위 학년·과목 줄의 칸을 늘리거나 그 줄을 삭제하세요.',
+    dependents:'과목·블록 배치 → 종속 과목에서 위 과목 줄의 따르는 과목을 줄이거나 그 줄을 삭제하세요.',
+    blockTimeBan:'과목·블록 배치 → 블록 금지 칸에서 위 블록 줄의 체크 칸을 줄이거나 그 줄을 삭제하세요.',
   };
   $('cause-summary').textContent=heading+` · 판정 불가 ${unknown}건 (시간 초과 ${timeouts}건)`+
     (unknown?' · 일부 확인이 시간 안에 끝나지 않아 목록에 꼭 필요하지 않은 항목이 섞여 있을 수 있습니다. 확인 시간을 늘려 다시 실행할 수 있습니다.':'');
@@ -449,7 +456,7 @@ function renderCauses({kind,causes,unknown,timeouts}){
       return `<li>${prefix}${items.map(esc).join(', ')}${action}</li>`;
     }).join('');
     const more=complete===false?'<br>충돌이 더 있을 수 있습니다. 조정 후 다시 원인 찾기를 실행하세요.':'';
-    const remedy=advice[rule]??'해당 항목의 설정을 조정하거나 규칙을 끄세요.';
+    const remedy=conflicts?advice[rule]:advice[rule].replace('위 ','해당 ');
     return `<li><strong>${esc(name)}</strong>${conflicts?`<ul>${conflicts}</ul>`:''}<div>${remedy}${more}</div></li>`;
   }).join('');
   $('cause-list').hidden=!causes.length;

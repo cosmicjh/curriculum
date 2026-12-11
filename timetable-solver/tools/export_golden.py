@@ -80,6 +80,17 @@ def cases():
         'weights':{'over4':2,'firstlast':4,'lunch':3,'run3':1},
     }
 
+    m = copy.deepcopy(base)
+    m['teachers'] += ['가상강사2', '가상강사3']
+    m['gangsa'] = m['teachers'][:]
+    first = m['blocks'][0]
+    first['blockLen'] = 3
+    m['blocks'] += [
+        dict(first, subject='가상진로', teacher='가상강사2', hours=1),
+        dict(first, subject='가상병렬', teacher='가상강사3', hours=3),
+    ]
+    yield 'coupled-sections', m, {'calendar': [[0,2], [1,2], [2,2]]}
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -287,6 +298,12 @@ def checker_rule_cases():
     bad=copy.deepcopy(base[2]);bad['SEC_PLACE'][1].update(d=1,p=2)
     finalize('section-subject-overlap','동일 (div, 과목) 슬롯 중복',base,bad)
 
+    cells = [(0,2), (1,2), (2,2)]
+    base = moving_fixture([block(length=3), block(length=3, hours=1, sub='가상진로', teacher='가상강사2')], [cells,cells])
+    base[2]['SEC_PLACE'][-1].update(d=2,p=2)
+    bad = copy.deepcopy(base[2]); bad['SEC_PLACE'][-1].update(d=0,p=2)
+    finalize('coupled-section-overlap','2+1 결합 분반 시간 중복',base,bad)
+
     base=moving_fixture([block()], [[(1,2),(2,2)]],{'blockTimeBan':{'2A':[[4,6]]}})
     bad=copy.deepcopy(base[2]);move_block(bad,'2','2A',0,4,6)
     finalize('block-forbidden-cell','블록 금지 칸',base,bad)
@@ -316,7 +333,7 @@ def checker_rule_cases():
     art=class_fixture(art=[('1',1,2),('1',1,3),('1',2,2)]);bad=copy.deepcopy(art[2]);swap(bad,('1',1,3),('1',3,2))
     finalize('art-two-plus-one','미술 2+1 연강',art,bad)
 
-    deps=moving_fixture([block(hours=1,sub='주과목'),block(teacher='가상강사2',hours=1,sub='후속')], [[(1,2),(2,2)],[(1,2),(2,2)]],{'dependents':[{'subject':'주과목','follows':['후속']}]})
+    deps=moving_fixture([block(hours=1,sub='주과목'),block(teacher='가상강사2',hours=1,sub='후속',div='2A2')], [[(1,2),(2,2)],[(1,2),(2,2)]],{'dependents':[{'subject':'주과목','follows':['후속']}]})
     deps[2]['SEC_PLACE'][1].update(d=2,p=2);bad=copy.deepcopy(deps[2]);bad['SEC_PLACE'][1].update(d=1,p=2)
     finalize('dependent-subject','종속 과목 중복',deps,bad)
 

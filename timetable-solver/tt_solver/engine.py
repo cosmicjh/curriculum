@@ -1,6 +1,7 @@
 from collections import defaultdict
 from ortools.sat.python import cp_model
 from .validation import score_bounds
+from .rules import coupled_section_groups
 from . import hints
 
 from .calendar import RT, DAILY_MAX, FIRST_LAST, calendar_cells, periods_by_day, real_periods, first_last_periods, parameter_defaults
@@ -95,6 +96,9 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
                         cm.Add(pl==0)
                     place[(t,d,RT[g][p])].append(pl)
                     subj_place[(g,sub,d,p)].append(pl)   # 학년·과목·칸별 배치 지표(종속과목 제약용)
+    for rows in coupled_section_groups(m['blocks']):
+        for si in range(m['blocks'][rows[0]]['blockLen']):
+            cm.Add(sum(y[i,si] for i in rows) <= 1)
     # ── 종속 과목(dependents): 주과목은 follows 과목군과 같은 시간에 겹치면 안 됨 ──
     #   예: 스포츠과학(주과목)은 음악감상과비평·미술감상과비평(follows) 중 무엇을 듣던 학생이든
     #   나중에 함께 듣는 과목이라, "스포츠과학 시간"과 "음감비 또는 미감비 시간"은 겹치면 안 된다.

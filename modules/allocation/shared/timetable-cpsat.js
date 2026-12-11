@@ -1,6 +1,6 @@
 // CP-SAT is injected: the browser and Node load different runtime entry points.
 import {checkTimetable} from './timetable-checker.js';
-import {DEFAULT_CALENDAR,GRID,DAYS,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
+import {DEFAULT_CALENDAR,GRID,DAYS,RT,calendarDays,realPeriods,firstLastPeriods,hasCell,coupledSectionGroups,ineligibleSplitSubjects,parameterDefaults,resultParameters,POLICY_RULES,DAILY_MAX,FIRST_LAST} from './timetable-rules.js';
 
 export {PBD,RT} from './timetable-rules.js';
 const key=(...parts)=>JSON.stringify(parts);
@@ -55,6 +55,9 @@ export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
       if(!available(row.teacher,d,p))eq(pl,0);
       group(place,key(row.teacher,d,RT[g][p]),pl);group(subj,key(g,row.subject,d,p),pl);
     }
+  }
+  for(const rows of coupledSectionGroups(m.blocks)){
+    for(let si=0;si<m.blocks[rows[0]].blockLen;si++)le(sum(rows.map(i=>get(y,i,si))),1);
   }
   if(rules.dependents!==false)for(const dep of options.dependents??[]){
     if(!dep.subject||!dep.follows?.length)continue;
