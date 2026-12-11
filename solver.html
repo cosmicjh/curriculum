@@ -69,7 +69,7 @@
   <div class="actions"><button id="run" class="primary" type="submit" disabled>계산 시작</button><button id="cancel" type="button" disabled>취소</button><span id="message" role="status" aria-live="polite"></span><div id="cause-controls" class="actions" hidden>
     <button id="cause-find" type="button">원인 찾기</button><label for="cause-seconds">확인당 시간</label><select id="cause-seconds"><option value="10">10초</option><option value="30" selected>30초</option><option value="60">60초</option></select>
   </div></div>
-  <div id="cause-results" hidden><p id="cause-summary" role="status"></p><ul id="cause-list" hidden></ul></div>
+  <div id="cause-results" hidden><p id="cause-summary" tabindex="-1"></p><ul id="cause-list" hidden></ul></div>
   <div class="progress-area"><h3>계산 진행</h3><p id="progress" role="status" aria-live="polite">대기 중</p><p id="keep-open" hidden>계산 중에는 탭을 열어 두세요.</p><div id="stages"></div></div>
 </section>
 </form>

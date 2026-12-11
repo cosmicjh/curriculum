@@ -2,6 +2,7 @@ import {exportSolverModel} from '../course-allocation/shared/timetable-model.js'
 import {DEFAULT_OPTIONS,validateModel,validateWarmStart} from '../course-allocation/shared/timetable-cpsat.js';
 import {checkTimetable} from '../course-allocation/shared/timetable-checker.js';
 import {diagnoseModel} from '../course-allocation/shared/timetable-diagnosis.js';
+import {mergeBlockBanRows} from '../course-allocation/shared/timetable-cause-finder.js';
 import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
 import {teacherRows,makeWorkbook} from './excel.js';
 import {storedResult} from './storage.js';
@@ -15,6 +16,9 @@ const fixedRows=root=>[...root.querySelectorAll('[data-fixed]')].map(row=>{
 const teacherRowsInSettings=root=>[...root.querySelectorAll('[data-teacher-row]')].map(row=>({
   teacher:row.querySelector('select').value,cells:cellValues(row),
 }));
+const blockBanRowsInSettings=root=>[...root.querySelectorAll('[data-block]')].map(row=>({
+  block:row.querySelector('select').value,cells:cellValues(row),
+})).filter(row=>row.block);
 const weights=['over4','run3','lunch','firstlast'];
 export function readControlOptions(root){
   const all=(selector,node=root)=>[...node.querySelectorAll(selector)];
@@ -24,18 +28,13 @@ export function readControlOptions(root){
   const pairAllowList=all('[data-pair] select').map(el=>el.value).filter(Boolean);
   const rules=Object.fromEntries(all('[data-policy-rule]').map(el=>[el.dataset.policyRule,el.value==='true']));
   const dependents=all('[data-dependent]').map(row=>({subject:row.querySelector('select').value,follows:all('input:checked',row).map(el=>el.value)})).filter(row=>row.subject);
-  const blocks=new Map();
-  for(const row of all('[data-block]')){
-    const block=row.querySelector('select').value;if(!block)continue;
-    if(!blocks.has(block))blocks.set(block,new Map());
-    for(const cell of cellValues(row))blocks.get(block).set(cell.join(','),cell);
-  }
+  const blockTimeBan=mergeBlockBanRows(blockBanRowsInSettings(root));
   const teacherAvailability=Object.fromEntries(teacherRowsInSettings(root).filter(row=>row.teacher).map(row=>[row.teacher,row.cells]));
   const fixedPlacements=fixedRows(root).filter(row=>row.grade&&row.subject);
   const [firstMin,firstMax,lastMin,lastMax]=numbers('firstLastDays');
   return {buja,gangsa,rules,calendar:cellValues(byId('calendar')),leadExclusion:{cells:cellValues(byId('leadExclusion')),exceptSubjects:all('#exceptSubjects input:checked').map(el=>el.value)},
     firstLastDays:{first:[firstMin,firstMax],last:[lastMin,lastMax]},dailyMin:numbers('dailyMin')[0],dailyMax:numbers('dailyMax'),
-    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability,weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan:Object.fromEntries([...blocks].map(([block,cells])=>[block,[...cells.values()]])),startLimit:formNumber(byId('startLimit'))};
+    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability,weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan,startLimit:formNumber(byId('startLimit'))};
 }
 export function readRunSettings(root){
   return {options:readControlOptions(root),limits:[1,2,3].map(i=>formNumber(root.querySelector('#limit'+i))),workers:formNumber(root.querySelector('#workers'))};
@@ -44,7 +43,7 @@ export function readRunSettings(root){
 async function start(){
 const $=id=>document.getElementById(id),presets={fast:[0,120,60,30],normal:[0,1800,600,120],thorough:[0,3600,1200,300]},timeIds=['startLimit','limit1','limit2','limit3'];
 let model=null,result=null,saved=null,warm=null,worker=null,wake=null,loading=false,fileReading=false,loadId=0,fileId=0,stage='준비',began=0,stageBegan=0;
-let causeInput=null,findingCause=false;
+let causeInput=null,findingCause=false,loggingOut=false;
 let summaryModel=null,exportIssues={errors:[],warnings:[]},issueCounts={errors:0,warnings:0};
 const drafts=new Map();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -89,13 +88,14 @@ function settingsSummaries(){
 }
 function message(s){$('message').textContent=s;}
 function update(){
-  $('run').disabled=!model||issueCounts.errors>0||!!worker||loading||fileReading||!crossOriginIsolated;
-  $('cancel').disabled=!worker;$('reload').disabled=loading||!!worker||fileReading;
-  for(const el of $('form').elements)if(!['run','cancel'].includes(el.id))el.disabled=!!worker||loading||fileReading||!model||el.hasAttribute('data-unavailable');
+  const locked=!!worker||loading||fileReading||loggingOut;
+  $('run').disabled=!model||issueCounts.errors>0||locked||!crossOriginIsolated;
+  $('cancel').disabled=!worker;$('reload').disabled=locked;$('logout').disabled=loggingOut;
+  for(const el of $('form').elements)if(!['run','cancel'].includes(el.id))el.disabled=locked||!model||el.hasAttribute('data-unavailable');
   $('warm-run').querySelector('[value=saved]').disabled=!saved;
-  $('block-add').disabled=!!worker||loading||fileReading||!model?.blocks.length;
+  $('block-add').disabled=locked||!model?.blocks.length;
   $('cause-controls').hidden=!causeInput;
-  $('cause-find').disabled=$('cause-seconds').disabled=!causeInput||!!worker||loading||fileReading;
+  $('cause-find').disabled=$('cause-seconds').disabled=!causeInput||locked;
 }
 function clearCause(){
   causeInput=null;
@@ -272,7 +272,8 @@ function warmSummary(){
   $('warm-summary').textContent=`학기 ${warm.source?.term??'정보 없음'} · 현재 학기 ${model.source.term} · rowId 대응 ${matched}/${old.size} (${old.size?Math.round(100*matched/old.size):0}%) · 0단계는 생략합니다.`;
 }
 async function load(){
-  clearCause();
+  if(loggingOut)return;
+  resetExecution();
   persist();
   const id=++loadId;loading=true;model=null;result=null;saved=null;warm=null;++fileId;fileReading=false;
   summaryModel=null;$('allocation-stats').replaceChildren();renderDiagnosis([]);
@@ -297,15 +298,23 @@ async function load(){
     if(exported.errors.length)return;
     model=exported.model;apply({...DEFAULT_OPTIONS,...model.options,buja:model.buja,gangsa:model.gangsa});
     timeIds.forEach((k,i)=>$(k).value=presets.normal[i]);$('workers').value=Math.min(navigator.deviceMemory<8?4:8,navigator.hardwareConcurrency||4);restoreDraft();checkSettings();
-    try{saved=await storedResult(term);if(saved){validateWarmStart(saved);warm=saved;$('warm-run').value='saved';}}
-    catch{saved=null;message('이 브라우저의 이전 결과를 읽지 못했습니다. result.json을 선택할 수 있습니다.');}
+    try{
+      const previous=await storedResult(term);
+      if(id!==loadId)return;
+      saved=previous;
+      if(saved){validateWarmStart(saved);warm=saved;$('warm-run').value='saved';}
+    }catch{
+      if(id!==loadId)return;
+      saved=null;message('이 브라우저의 이전 결과를 읽지 못했습니다. result.json을 선택할 수 있습니다.');
+    }
     warmSummary();
   }catch(error){
+    if(id!==loadId)return;
     $('validation').textContent=error.message;
     if(error.code==='AUTH_REQUIRED')showLogin('관리자 로그인이 필요합니다.');
   }finally{if(id===loadId){loading=false;update();}}
 }
-function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;clearCause();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
+function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;resetExecution();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
 async function open(){
   try{await TTApi.request('adminBootstrap',{workspaceOnly:true});$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('auth-message').textContent=crossOriginIsolated?'':'계산에 필요한 보안 헤더가 없습니다. Worker 도메인에서 이 페이지를 열어 주세요.';await load();}
   catch(error){showLogin(error.code==='AUTH_REQUIRED'?'관리자 로그인이 필요합니다.':error.message);}
@@ -315,7 +324,13 @@ $('login').onsubmit=async event=>{
   try{await TTApi.request('login',{role:'admin',password:$('password').value,initialize:true});$('password').value='';await open();}
   catch(error){$('auth-message').textContent=error.message;}finally{button.disabled=false;}
 };
-$('logout').onclick=async()=>{if(worker)stop('계산을 취소했습니다.');try{await TTApi.request('logout',{role:'admin'});showLogin('로그아웃했습니다.');}catch(e){message(e.message);}};
+$('logout').onclick=async()=>{
+  if(loggingOut)return;
+  loggingOut=true;resetExecution();update();
+  try{await TTApi.request('logout',{role:'admin'});showLogin('로그아웃했습니다.');}
+  catch(e){message(e.message);}
+  finally{loggingOut=false;update();}
+};
 $('reload').onclick=load;
 buildSettingsPanels();
 $('buja-search').oninput=filterTeachers;
@@ -380,13 +395,31 @@ function stages(items){
 }
 function clock(){if(worker&&!findingCause)$('progress').textContent=`${stage} · 전체 ${Math.floor((performance.now()-began)/1000)}초 · 단계 ${Math.floor((performance.now()-stageBegan)/1000)}초`;}
 setInterval(clock,1000);
-async function lock(){try{if('wakeLock' in navigator){const requested=await navigator.wakeLock.request('screen');if(worker)wake=requested;else await requested.release();}}catch{/* The calculation works without a wake lock. */}}
+async function lock(){
+  const active=worker;
+  try{if('wakeLock' in navigator){const requested=await navigator.wakeLock.request('screen');if(worker===active)wake=requested;else await requested.release();}}
+  catch{/* The calculation works without a wake lock. */}
+}
 document.addEventListener('visibilitychange',()=>{if(worker&&!document.hidden)lock();});
+function startWorker(onMessage,onError){
+  const active=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
+  worker=active;
+  active.onmessage=({data})=>{if(worker===active)return onMessage(data);};
+  active.onerror=()=>{if(worker===active)onError();};
+  return active;
+}
+function discardWorker(){
+  const active=worker;
+  worker=null;findingCause=false;active?.terminate();wake?.release().catch(()=>{});wake=null;$('keep-open').hidden=true;
+}
+function resetExecution(){
+  discardWorker();clearCause();
+  message('');$('progress').textContent='대기 중';$('stages').replaceChildren();
+}
 function stop(text){
   const restoreFocus=findingCause&&document.activeElement===$('cancel');
-  worker?.terminate();worker=null;wake?.release().catch(()=>{});wake=null;$('keep-open').hidden=true;
   if(!findingCause)message(text);
-  findingCause=false;$('progress').textContent=text;update();
+  discardWorker();$('progress').textContent=text;update();
   if(restoreFocus)$('cause-find').focus();
 }
 function renderCauses({kind,causes,unknown,timeouts}){
@@ -402,7 +435,8 @@ function renderCauses({kind,causes,unknown,timeouts}){
     firstLastDays:'최소 일수를 줄이거나 교사별 배치 가능 칸을 지정하세요.',
     dailyMin:'최소 시수를 낮추거나 교사별 배치 가능 칸을 지정하세요.',
     dailyMax:'요일별 최대 시수를 늘리세요.',
-    artSplit:'해당 과목의 2+1 선택을 해제하세요.',
+    artSplit:'해당 과목의 2+1 선택을 해제하세요.'+(causeInput.options.rules?.subjectOncePerDay!==false
+      ?' 해제 후 하루 1회 제한에 걸리면 하루 2회 허용 과목에 추가하거나 수업 칸을 늘리세요.':''),
     careerFridayFirst:'고정 배치 칸을 늘리세요.',
     blockTimeBan:'해당 블록의 금지 칸을 줄이세요.',
   };
@@ -411,21 +445,18 @@ function renderCauses({kind,causes,unknown,timeouts}){
   $('cause-list').innerHTML=causes.map(({rule,name,items})=>`<li><strong>${esc(name)}</strong>${items.length?' · '+items.map(esc).join(', '):''}<br>${advice[rule]??'해당 항목의 설정을 조정하거나 규칙을 끄세요.'}</li>`).join('');
   $('cause-list').hidden=!causes.length;
   $('cause-results').hidden=false;
+  $('cause-summary').focus();
 }
 $('cause-find').onclick=()=>{
-  if(!causeInput||worker)return;
+  if(!causeInput||worker||loggingOut||loading||fileReading)return;
   $('cause-results').hidden=true;
   findingCause=true;
   try{
-    worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
-    const active=worker;
-    active.onmessage=({data})=>{
-      if(worker!==active)return;
+    const active=startWorker(data=>{
       if(data.type==='cause-progress')$('progress').textContent=`${data.progress.check}번째 확인 · ${data.progress.target}`;
-      else if(data.type==='cause-result'){stop('원인 찾기 완료');renderCauses(data.result);}
+      else if(data.type==='cause-result'){renderCauses(data.result);stop('원인 찾기 완료');}
       else if(data.type==='error')stop('원인 찾기 오류 · '+data.message);
-    };
-    active.onerror=()=>stop('원인 찾기 워커가 중단되었습니다.');
+    },()=>stop('원인 찾기 워커가 중단되었습니다.'));
     active.postMessage({type:'find-causes',...causeInput,seconds:Number($('cause-seconds').value)});
     $('keep-open').hidden=false;$('progress').textContent='원인 찾기 준비 중';update();$('cancel').focus();lock();
   }catch(error){stop('원인 찾기 오류 · '+error.message);}
@@ -442,18 +473,18 @@ async function save(){
   catch{if(result===current)$('storage-status').textContent='저장하지 못했습니다. result.json을 내려받아 보관하세요.';}
 }
 $('form').onsubmit=event=>{
-  event.preventDefault();if(!model||worker||loading||fileReading)return;
+  event.preventDefault();if(!model||worker||loading||fileReading||loggingOut)return;
   try{
     if(!crossOriginIsolated)throw Error('Worker 도메인에서 계산 페이지를 열어 주세요.');
     const {options:o,limits,workers}=readRunSettings(document),checked=validateModel(model,o,limits);
     if(checked.errors.length)throw Error(checked.errors.join('\n'));
     if(!Number.isInteger(workers)||workers<1||workers>32)throw Error('워커 수는 1~32 정수로 입력하세요.');
     if(warm)validateWarmStart(warm);
+    const blockBanRows=blockBanRowsInSettings(document);
     const warnings=diagnoseModel(checked.model,checked.options);renderDiagnosis(warnings);
     result=null;clearCause();$('result-section').hidden=true;$('storage-status').textContent='';$('stages').replaceChildren();
-    worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});const active=worker;began=stageBegan=performance.now();stage='엔진 준비';
-    active.onmessage=async({data})=>{
-      if(worker!==active)return;
+    began=stageBegan=performance.now();stage='엔진 준비';
+    const active=startWorker(async data=>{
       if(data.type==='progress'){const p=data.progress;if(p.type==='stage-start'){stage=p.stage+'단계';stageBegan=performance.now();}stages(p.stages);clock();}
       else if(data.type==='error')stop(`계산 오류: ${data.message} · 메모리가 부족하면 워커 수를 줄여 다시 실행하세요.`);
       else if(data.type==='result'){
@@ -465,14 +496,13 @@ $('form').onsubmit=event=>{
           stages(result.stages);
           const parts=[result.status,...(result.errors??[])];
           if(result.status==='INFEASIBLE'){
-            causeInput={model:checked.model,options:checked.options,workers};update();
+            causeInput={model:checked.model,options:checked.options,blockBanRows,workers};update();
             if(warnings.length)parts.push(`진단 경고 ${warnings.length}건. 1단계 배당 점검의 진단 경고 목록을 확인하세요.`);
           }
           message(parts.join(' · '));
         }
       }
-    };
-    active.onerror=()=>stop('계산 워커가 중단되었습니다. 메모리가 부족하면 워커 수를 줄여 다시 실행하세요.');
+    },()=>stop('계산 워커가 중단되었습니다. 메모리가 부족하면 워커 수를 줄여 다시 실행하세요.'));
     active.postMessage({model,options:o,limits,workers,warmStart:warm});$('keep-open').hidden=false;message('계산 중');update();clock();lock();
   }catch(e){stop(e.message);}
 };

@@ -155,11 +155,48 @@ try{
       &&!document.getElementById('cancel').disabled;
   }),true);
   await causeResults.waitFor({timeout:60000});
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'cause-summary');
   assert.match(await page.locator('#progress').getAttribute('data-cause-progress'),/\d+번째 확인 · /);
   assert.match(await causeResults.innerText(),/판정 불가 0건[\s\S]*부장 제외 칸 · 가상강사/);
   assert.equal(await leadRule.inputValue(),'true');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await causeResults.screenshot({path:'test-results/browser-solver-causes-mobile.png'});
+  // Invoke the callbacks directly to reproduce delivery after termination.
+  assert.equal(await page.evaluate(()=>{
+    const NativeWorker=window.Worker;
+    const workers=[];
+    window.Worker=class{
+      constructor(){workers.push(this);}
+      postMessage(){}
+      terminate(){this.terminated=true;}
+    };
+    const find=document.getElementById('cause-find'),cancel=document.getElementById('cancel');
+    find.click();cancel.click();
+    find.click();window.Worker=NativeWorker;
+    window.causeTestWorkers=workers;
+    workers[0].onmessage({data:{type:'cause-result',result:{kind:'required',causes:[],unknown:0,timeouts:0}}});
+    workers[0].onerror();
+    return workers[0].terminated&&!workers[1].terminated&&!cancel.disabled&&document.getElementById('cause-results').hidden;
+  }),true);
+  const logoutStarted=Promise.withResolvers(),finishLogout=Promise.withResolvers();
+  await page.route('**/api/logout',async route=>{logoutStarted.resolve();await finishLogout.promise;await route.continue();},{times:1});
+  try{
+    await page.locator('#logout').click();await logoutStarted.promise;
+    assert.equal(await page.evaluate(()=>{
+      document.getElementById('cause-find').onclick();
+      return window.causeTestWorkers.length===2&&window.causeTestWorkers[1].terminated
+        &&document.getElementById('run').disabled&&document.getElementById('cause-controls').hidden;
+    }),true);
+  }finally{finishLogout.resolve();}
+  await page.locator('#login:visible').waitFor();await page.locator('#password').fill('1234');await page.locator('#login button').click();
+  await page.locator('#run:enabled').waitFor();
+  assert.equal(await page.evaluate(()=>{
+    const stale=window.causeTestWorkers[1];
+    stale.onmessage({data:{type:'cause-result',result:{kind:'required',causes:[],unknown:0,timeouts:0}}});
+    stale.onerror();
+    delete window.causeTestWorkers;
+    return document.getElementById('cause-results').hidden&&document.getElementById('progress').textContent==='대기 중';
+  }),true);
   await leadRule.selectOption('false');
   assert(await causeControls.isHidden());
   assert(await causeResults.isHidden());
@@ -235,6 +272,6 @@ try{
     await context.addCookies(session.cookie.split('; ').filter(Boolean).map(value=>{const i=value.indexOf('=');return {name:value.slice(0,i),value:value.slice(i+1),domain:'127.0.0.1',path:'/',secure:true,httpOnly:true,sameSite:'Strict'};}));
     const other=await context.newPage();await other.goto(base+'/solver.html');await other.locator('#login:visible').waitFor();assert(await other.locator('#workspace').isHidden());assert(await other.locator('#run').isDisabled());await context.close();
   }
-  assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
-  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
+  assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login','logout'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
+  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, stale worker callbacks, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
 }finally{await browser?.close();await h.close();}

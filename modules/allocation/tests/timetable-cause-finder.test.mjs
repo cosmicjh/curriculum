@@ -28,6 +28,20 @@ test('checks required rules first and stops on a proved base conflict',async()=>
   assert.deepEqual(progress,[{check:1,target:'필수 규칙'}]);
 });
 
+test('an infeasible rule with no effective items proves the required conflict after a timeout',async()=>{
+  const report=await findTimetableCauses(model,options(['blockTimeBan'],{blockTimeBan:{'2A':[]}}),{
+    solve:(_,probe)=>probe.rules.blockTimeBan?'INFEASIBLE':'UNKNOWN'
+  });
+  assert.deepEqual(report,{kind:'required',causes:[],checks:2,unknown:1,timeouts:1});
+});
+
+test('an infeasible check with all targets removed proves the required conflict after a timeout',async()=>{
+  const report=await findTimetableCauses(model,options(['dailyMin']),{
+    solve:(_,probe)=>probe.rules.dailyMin?'INFEASIBLE':'UNKNOWN'
+  });
+  assert.deepEqual(report,{kind:'required',causes:[],checks:4,unknown:1,timeouts:1});
+});
+
 test('finds multiple independent rules and their minimal teacher, subject and row sets',async()=>{
   const art=model.bans.map(row=>row.subject);
   const fixedPlacements=art.map(subject=>({grade:'1',subject,cells:[[0,2]]}));
@@ -125,8 +139,32 @@ test('removes lead teachers, dependent rows and individual block bans',async()=>
     )
   });
   assert.deepEqual(report.causes.map(({rule,items})=>[rule,items]),[
-    ['leadFridayFirst',[teachers[1]]],['dependents',[dependents[2].subject+' ← 가상선택']],['blockTimeBan',['2B']]
+    ['leadFridayFirst',[teachers[1]]],['dependents',[dependents[2].subject+' ← 가상선택']],['blockTimeBan',['2B · 월3교시']]
   ]);
+});
+
+test('splits rows for the same block and retains shared cells until the last row is excluded',async()=>{
+  const blockBanRows=[
+    {block:'2A',cells:[[0,2],[1,2]]},
+    {block:'2A',cells:[[1,2],[2,3]]},
+    {block:'2B',cells:[[0,3]]}
+  ];
+  const original=options(['blockTimeBan'],{blockTimeBan:{'2A':[[0,2],[1,2],[2,3]],'2B':[[0,3]]}});
+  let sawRemainingRow=false;
+  const report=await findTimetableCauses(model,original,{
+    blockBanRows,
+    solve:(_,probe)=>{
+      const cells=probe.blockTimeBan['2A']??[];
+      const hasCause=cells.some(([d,p])=>d===2&&p===3);
+      if(probe.rules.blockTimeBan&&hasCause&&cells.length===2){
+        assert.deepEqual(cells,[[1,2],[2,3]]);
+        sawRemainingRow=true;
+      }
+      return status(probe.rules.blockTimeBan&&hasCause);
+    }
+  });
+  assert.equal(sawRemainingRow,true);
+  assert.deepEqual(report.causes[0].items,['2A · 화2교시, 수3교시']);
 });
 
 test('checks cancellation before the next solve and rejects an interrupted result',async()=>{
