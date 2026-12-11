@@ -82,6 +82,33 @@ test('finds a minimal combination by deletion when no rule conflicts alone',asyn
   assert.equal(report.checks,7);
 });
 
+for(const rule of ['gangsaDayCount','dailyMax']){
+  test(`diagnosed teacher day hours and ${rule} are reported as a combination`,async()=>{
+    const [teacher,filler]=teachers;
+    const calendar=[[0,2],[0,3],[1,2],[1,3]];
+    const instructor=rule==='gangsaDayCount',hours=instructor?2:1;
+    const teacherTotal={[teacher]:hours,[filler]:calendar.length-hours};
+    const input={...model,teachers:[teacher,filler],gangsa:instructor?[teacher,filler]:[filler],teacherTotal,
+      bans:Object.entries(teacherTotal).map(([teacher,hours])=>({...model.bans[0],teacher,hours,art:false}))};
+    const settings=options(instructor?['teacherAvailability']:['teacherAvailability','dailyMax'],{
+      calendar,teacherAvailability:{[teacher]:calendar},
+      teacherDayHours:{[teacher]:[1,instructor?1:null,null,null,null]},
+      ...(instructor?{gangsaDayCount:{[teacher]:1}}:{dailyMax:[0,2,0,0,0]})
+    });
+    const warnings=diagnoseModel(input,settings);
+    assert.deepEqual(warnings.map(({rule,item})=>[rule,item]),[[rule,teacher]]);
+    const report=await findTimetableCauses(input,settings,{
+      warnings,
+      solve:(_,probe)=>{
+        const limitEnabled=instructor?probe.gangsaDayCount[teacher]===1:probe.rules.dailyMax;
+        return status(limitEnabled&&Object.hasOwn(probe.teacherDayHours,teacher));
+      }
+    });
+    assert.equal(report.kind,'combination');
+    assert.deepEqual(new Set(report.causes.map(c=>c.rule)),new Set(['teacherAvailability',rule]));
+  });
+}
+
 test('keeps constraints after UNKNOWN and VALIDATION_ERROR in combination and item checks',async()=>{
   const original=options(['dailyMax','lunchBreak','maxRun3']);
   const combination=await findTimetableCauses(model,original,{

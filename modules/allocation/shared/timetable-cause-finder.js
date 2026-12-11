@@ -92,10 +92,11 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   if(await check([],'필수 규칙')==='infeasible')return report('required');
   if(!enabled.length)return report('undetermined');
   const itemSettings={...settings,teacherAvailability:availability};
+  const singleRuleWarnings=warnings.filter(warning=>!warning.requiresRuleCombination);
   const alone=[];
   for(const rule of enabled){
     const items=ruleItems(rule.id,model,itemSettings,splitExempt,blockRows);
-    const seeds=items.filter(({id})=>warnings.some(warning=>warning.rule===rule.id&&warning.item===id));
+    const seeds=items.filter(({id})=>singleRuleWarnings.some(warning=>warning.rule===rule.id&&warning.item===id));
     if(!seeds.length&&await check([rule],rule.name)!=='infeasible')continue;
     if(!items.length)return report('required');
     alone.push({rule,items,seeds});

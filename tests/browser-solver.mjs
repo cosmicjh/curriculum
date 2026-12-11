@@ -315,8 +315,18 @@ try{
   await page.locator('#issues').getByText(/지정한 요일별 수업 시간 합이 주 시수를 초과합니다/).waitFor();
   assert(await page.locator('#run').isDisabled());
   if(!await roles.evaluate(el=>el.closest('details').open))await roles.click();
-  await dayHours.first().selectOption('4');
-  await page.locator('#run:enabled').waitFor();
+  // The restored role settings predate the three new instructors.
+  for(const hours of [1,2,3])await page.locator('#gangsa').getByLabel('가상강사'+hours,{exact:true}).check();
+  const recoveredHours=[6,6,3,6,7];
+  for(const day of [0,1,3])await dayHours.nth(day).selectOption(String(recoveredHours[day]));
+  await page.locator('#run').click();
+  await page.waitForFunction(()=>!document.getElementById('result-section').hidden
+    &&document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
+  const recoveredDownload=page.waitForEvent('download');await page.locator('#json').click();
+  const recovered=JSON.parse(await readFile(await (await recoveredDownload).path(),'utf8'));
+  assert.equal(recovered.status,'SUCCESS');
+  assert.deepEqual(recoveredHours.map((_,d)=>recovered.BAN_PLACE.filter(row=>row.d===d).length),recoveredHours);
+  assert.deepEqual(recovered.blockSlots.map(row=>row.d).sort(),[0,1,3]);
   assert.equal(await coupledCount.innerText(),'1개');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const placementSummary=page.locator('#summary-placement');
@@ -337,13 +347,17 @@ try{
         active.onmessage({data:{type:'result',result:{status:'INFEASIBLE',stages:[]}}});
         document.getElementById('cause-find').click();
         active.onmessage({data:{type:'cause-result',result:{kind:'single',unknown:0,timeouts:0,
-          causes:[{rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true}]}}});
+          causes:[
+            {rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true},
+            {rule:'teacherAvailability',name:'교사별 배치 가능 칸',groups:[['가상강사']],complete:true},
+          ]}}});
       }finally{window.Worker=NativeWorker;}
     });
     const advice=await causeResults.innerText();
     assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
     const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
     assert.equal(followUp.test(advice),enabled);
+    assert.match(advice,/요일별 수업 시간 지정값을 조정하거나 해제하세요\./);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
   for(const role of ['teacher','student']){

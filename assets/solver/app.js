@@ -461,7 +461,7 @@ function renderCauses({kind,causes,unknown,timeouts}){
   const advice={
     leadFridayFirst:'교사 역할 → 부장 제외 칸에서 제외 칸을 줄이거나 위 교사의 부장 지정을 해제하세요.',
     gangsaDayCount:'교사 역할 → 주당 출근 일수에서 위 강사의 일수를 늘리거나 제한을 해제하세요.',
-    teacherAvailability:'교사 역할 → 교사별 배치 가능 칸에서 위 교사의 체크 칸을 늘리거나 그 줄을 삭제하세요.',
+    teacherAvailability:'교사 역할 → 교사별 배치 가능 칸에서 위 교사의 체크 칸을 늘리거나 그 줄을 삭제하세요. 요일별 수업 시간 지정값을 조정하거나 해제하세요.',
     firstLastDays:'교사 근무 규칙 → 1·7교시 일수에서 위 교사에게 적용되는 최소 일수를 줄이거나 최대 일수를 늘리세요.',
     dailyMin:'교사 근무 규칙 → 하루 최소 시수에서 위 교사에게 적용되는 최소 시수를 줄이세요.',
     dailyMax:'교사 근무 규칙 → 하루 최대 시수에서 위 교사에게 적용되는 요일별 상한을 늘리세요.',

@@ -13,13 +13,14 @@ export function diagnoseModel(model,options){
 
   const warnings=[];
   const warn=(rule,target,message,item=target)=>warnings.push({rule,item,target,message});
+  const warnCombination=(rule,target,message)=>warnings.push({rule,item:target,target,message,requiresRuleCombination:true});
   for(const [teacher,grades] of gradesByTeacher){
     const hours=Object.hasOwn(model.teacherTotal,teacher)?model.teacherTotal[teacher]:0;
     const restricted=Object.hasOwn(availability,teacher);
     const specified=restricted&&Object.hasOwn(options.teacherDayHours??{},teacher)?options.teacherDayHours[teacher]:[];
     if(!instructors.has(teacher)){
       if(rules.dailyMax!==false)for(const [d,n] of specified.entries()){
-        if(n!==null&&n>maxima[d])warn('dailyMax',teacher,`${DAYS[d]}요일 지정 ${n}시간이 요일별 최대 ${maxima[d]}시간을 초과합니다.`);
+        if(n!==null&&n>maxima[d])warnCombination('dailyMax',teacher,`${DAYS[d]}요일 지정 ${n}시간이 요일별 최대 ${maxima[d]}시간을 초과합니다.`);
       }
       if(!restricted&&rules.dailyMin!==false&&grades.size&&hours<minimum){
         warn('dailyMin',teacher,`주 ${hours}시간으로 하루 최소 시수에 필요한 ${minimum}시간을 채울 수 없습니다. 최소 시수를 낮추거나 배치 가능 칸을 지정하세요.`);
@@ -38,7 +39,7 @@ export function diagnoseModel(model,options){
     if(instructors.has(teacher)&&Object.hasOwn(options.gangsaDayCount,teacher)){
       const count=options.gangsaDayCount[teacher];
       const workDays=specified.filter(n=>n>0).length;
-      if(workDays>count)warn('gangsaDayCount',teacher,`수업 시간이 지정된 출근 ${workDays}일이 상한 ${count}일을 초과합니다.`);
+      if(workDays>count)warnCombination('gangsaDayCount',teacher,`수업 시간이 지정된 출근 ${workDays}일이 상한 ${count}일을 초과합니다.`);
       const capacity=realTimeCounts(calendar,grades).sort((a,b)=>b-a).slice(0,count).reduce((total,n)=>total+n,0);
       if(hours>capacity)warn('gangsaDayCount',teacher,`주 ${hours}시간을 출근 상한 ${count}일의 실시간 ${capacity}개에 배치할 수 없습니다. 출근 가능 일수를 늘리세요.`);
     }
