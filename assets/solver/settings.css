@@ -1,3 +1,15 @@
+#diagnosis-summary {
+  padding-block: 10px;
+}
+
+#diagnosis-list {
+  overflow-wrap: anywhere;
+}
+
+.solver-shell #run-diagnosis:empty {
+  margin: 0;
+}
+
 .solver-shell .settings-panel {
   margin: 0;
   border-top: 1px solid var(--ui-line);
