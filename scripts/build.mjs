@@ -29,7 +29,7 @@ for(const [file,output] of Object.entries(workbook.metafile.outputs)){
 }
 await writeFile(resolve(courseDist,'view.html'),courseHtml);
 await mkdir(resolve(courseDist,'shared'),{recursive:true});
-for(const file of ['catalog.js','domain.js','state.js','timetable-model.js','timetable-cpsat.js','timetable-checker.js','timetable-rules.js']){
+for(const file of ['catalog.js','domain.js','state.js','timetable-model.js','timetable-cpsat.js','timetable-checker.js','timetable-rules.js','timetable-diagnosis.js']){
  await copyFile(resolve(course,'shared',file),resolve(courseDist,'shared',file));
 }
 const bundle=await build({entryPoints:[resolve(root,'src/worker.js')],bundle:true,write:false,format:'esm',platform:'browser'});

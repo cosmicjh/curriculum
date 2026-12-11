@@ -37,6 +37,8 @@ try{
   await page.goto(base+'/solver.html');assert.equal(new URL(page.url()).pathname,'/solver');assert.equal(await page.evaluate(()=>crossOriginIsolated),true);
   await page.locator('#login:visible').waitFor();await page.locator('#password').fill('1234');await page.locator('#login button').click();
   await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#validation').innerText(),'2027-1 · 점검 통과');
+  const diagnosis=page.locator('#diagnosis-details'),runDiagnosis=page.locator('#run-diagnosis');
+  assert(await diagnosis.isHidden());
   assert(await page.getByText('통합시간표 2026-2',{exact:true}).isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.match(await page.locator('#warm-summary').innerText(),/수십 분/);
@@ -114,6 +116,32 @@ try{
     await input.fill(good);
     assert.equal(await page.locator('#run').isEnabled(),true);
   }
+  const instructorDays=page.getByLabel('가상강사 주당 출근 일수');
+  await resizeViewport(page,{width:390,height:844});
+  await instructorDays.selectOption('1');
+  assert.equal(await diagnosis.locator('summary').innerText(),'진단 경고 1건');
+  await diagnosis.locator('summary').focus();await page.keyboard.press('Enter');
+  const warning=diagnosis.getByRole('listitem');
+  assert(await warning.isVisible());
+  assert.match(await warning.innerText(),/가상강사.*주 31시간.*실시간 7개.*출근 가능 일수를 늘리세요/);
+  assert.equal(await runDiagnosis.innerText(),'진단 경고 1건 · 해가 없을 수 있습니다');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await mkdir('test-results',{recursive:true});
+  await diagnosis.screenshot({path:'test-results/browser-solver-diagnosis.png'});
+  assert(await page.locator('#run').isEnabled());
+  await page.locator('#run').click();
+  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('INFEASIBLE'),{},{timeout:60000});
+  assert.match(await page.locator('#message').innerText(),/진단 경고 1건.*1단계 배당 점검/);
+  await instructorDays.selectOption('0');
+  assert(await diagnosis.isHidden());
+  assert.equal(await runDiagnosis.innerText(),'');
+  await resizeViewport(page,{width:1440,height:960});
+  await leadRule.selectOption('true');
+  assert(await diagnosis.isHidden());
+  await page.locator('#run').click();
+  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('규칙을 하나씩 꺼서 원인을 찾으세요'),{},{timeout:60000});
+  assert.match(await page.locator('#message').innerText(),/INFEASIBLE/);
+  await leadRule.selectOption('false');
   assert.equal(await page.locator('#run').evaluate(run=>{
     run.click();
     return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,#settings,#block-add')].every(control=>control.disabled);
@@ -140,7 +168,7 @@ try{
     assert.deepEqual(trim(workbook.data[i].rows),trim(expected[i].rows));
     assert.deepEqual(workbook.data[i].widths,expected[i].widths);
   }
-  await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
+  await page.screenshot({path:'test-results/browser-solver-desktop.png',fullPage:true});
   await resizeViewport(page,{width:390,height:844});
   for(const summary of await panels.locator('summary').all())if(await summary.evaluate(el=>!el.parentElement.open))await summary.click();
   assert.equal(await teacherRows.count(),2);
@@ -186,5 +214,5 @@ try{
     const other=await context.newPage();await other.goto(base+'/solver.html');await other.locator('#login:visible').waitFor();assert(await other.locator('#workspace').isHidden());assert(await other.locator('#run').isDisabled());await context.close();
   }
   assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
-  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
+  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and infeasible guidance, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
 }finally{await browser?.close();await h.close();}

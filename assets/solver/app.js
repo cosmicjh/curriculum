@@ -1,6 +1,7 @@
 import {exportSolverModel} from '../course-allocation/shared/timetable-model.js';
 import {DEFAULT_OPTIONS,validateModel,validateWarmStart} from '../course-allocation/shared/timetable-cpsat.js';
 import {checkTimetable} from '../course-allocation/shared/timetable-checker.js';
+import {diagnoseModel} from '../course-allocation/shared/timetable-diagnosis.js';
 import {POLICY_RULES,REQUIRED_RULES,RULE_CATEGORIES,DAYS,PERIODS,DEFAULT_CALENDAR,hasCell,ineligibleSplitSubjects,parameterDefaults,resultParameters} from '../course-allocation/shared/timetable-rules.js';
 import {teacherRows,makeWorkbook} from './excel.js';
 import {storedResult} from './storage.js';
@@ -177,7 +178,8 @@ function apply(o){
 function checkSettings(){
   if(!model)return;
   const {options,limits,workers}=readRunSettings(document);
-  const solverErrors=validateModel(model,options,limits).errors;
+  const checked=validateModel(model,options,limits),solverErrors=checked.errors;
+  renderDiagnosis(solverErrors.length?[]:diagnoseModel(checked.model,checked.options));
   if(!Number.isInteger(workers)||workers<1||workers>32)solverErrors.push('워커 수는 1~32 정수로 입력하세요.');
   const errors=[...exportIssues.errors,...solverErrors],warnings=exportIssues.warnings;
   issueCounts={errors:errors.length,warnings:warnings.length};
@@ -186,6 +188,14 @@ function checkSettings(){
   $('validation').textContent=model.source.term+(errors.length?' · 오류 '+errors.length+'건 · 설정과 배당을 확인하세요.':' · 점검 통과');
   if(solverErrors.length)$('issues').closest('details').open=true;
   renderStats();
+}
+function renderDiagnosis(warnings){
+  const label=`진단 경고 ${warnings.length}건`;
+  $('diagnosis-details').hidden=!warnings.length;
+  $('diagnosis-summary').textContent=label;
+  $('diagnosis-list').innerHTML=warnings.map(({target,message})=>`<li><strong>${esc(target)}</strong> · ${esc(message)}</li>`).join('');
+  const status=warnings.length?`${label} · 해가 없을 수 있습니다`:'';
+  if($('run-diagnosis').textContent!==status)$('run-diagnosis').textContent=status;
 }
 function renderStats(){
   if(!summaryModel)return;const m=summaryModel,total=rows=>rows.reduce((n,r)=>n+r.hours,0),blocks=g=>[...new Map(m.blocks.filter(r=>r.grade===g).map(r=>[r.block,r.blockLen])).values()];
@@ -255,7 +265,7 @@ function warmSummary(){
 async function load(){
   persist();
   const id=++loadId;loading=true;model=null;result=null;saved=null;warm=null;++fileId;fileReading=false;
-  summaryModel=null;$('allocation-stats').replaceChildren();
+  summaryModel=null;$('allocation-stats').replaceChildren();renderDiagnosis([]);
   $('result-section').hidden=true;$('warm-file').value='';$('warm-run').value='';$('validation').textContent='확정 배당을 읽고 있습니다.';$('issues').replaceChildren();
   const platform=$('solver-platform-term');platform.hidden=true;update();
   try{
@@ -380,6 +390,7 @@ $('form').onsubmit=event=>{
     if(checked.errors.length)throw Error(checked.errors.join('\n'));
     if(!Number.isInteger(workers)||workers<1||workers>32)throw Error('워커 수는 1~32 정수로 입력하세요.');
     if(warm)validateWarmStart(warm);
+    const warnings=diagnoseModel(checked.model,checked.options);renderDiagnosis(warnings);
     result=null;$('result-section').hidden=true;$('storage-status').textContent='';$('stages').replaceChildren();
     worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});const active=worker;began=stageBegan=performance.now();stage='엔진 준비';
     active.onmessage=async({data})=>{
@@ -390,7 +401,15 @@ $('form').onsubmit=event=>{
         result=data.result;
         if(result.BAN_PLACE){result.checker=checkTimetable(checked.model,result,checked.options);if(!result.checker.ok)result.status='검증 실패';}
         result.source=model.source;stop(`계산 완료 · ${result.status}`);
-        if(result.BAN_PLACE){renderResult();await save();}else{stages(result.stages);message([result.status,...(result.errors??[])].join(' · '));}
+        if(result.BAN_PLACE){renderResult();await save();}
+        else{
+          stages(result.stages);
+          const parts=[result.status,...(result.errors??[])];
+          if(result.status==='INFEASIBLE')parts.push(warnings.length
+            ?`진단 경고 ${warnings.length}건. 1단계 배당 점검의 진단 경고 목록을 확인하세요.`
+            :'규칙을 하나씩 꺼서 원인을 찾으세요');
+          message(parts.join(' · '));
+        }
       }
     };
     active.onerror=()=>stop('계산 워커가 중단되었습니다. 메모리가 부족하면 워커 수를 줄여 다시 실행하세요.');
