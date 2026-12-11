@@ -9,7 +9,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import * as api from 'or-tools-wasm/cp-sat';
 import {validateModel,buildStage,solveTimetable,scoreBounds} from '../shared/timetable-cpsat.js';
 import {checkTimetable} from '../shared/timetable-checker.js';
-import {POLICY_RULES} from '../shared/timetable-rules.js';
+import {POLICY_RULES,parameterDefaults} from '../shared/timetable-rules.js';
 api.setCloudNoticeEnabled(false);
 after(async()=>api.terminateLoadedRuntimeThreads());
 const root=new URL('./fixtures/timetable-cpsat/',import.meta.url);
@@ -122,6 +122,41 @@ test('explicit 2+1 subjects require three hours in each class and teacher group'
   const {splitSubjects,...inherited}=o;
   row.art=true;
   assert.deepEqual(validateModel(raw,inherited).errors,[]);
+  assert.ok(!parameterDefaults(raw).splitSubjects.includes('실습'));
+});
+
+test('default 2+1 splits eligible art subjects and leaves a one-hour career subject alone',async()=>{
+  const teacher='가상강사';
+  const ban=(subject,hours,art)=>({grade:'3',cls:'1',subject,teacher,hours,art});
+  const model={...params.model,teachers:[teacher],gangsa:[teacher],buja:[],classes:{3:1},blocks:[],
+    bans:[ban('가상진로',1,true),ban('가상미술',1,true),ban('가상미술',2,false),ban('일반과목',27,false)]};
+  assert.deepEqual(parameterDefaults(model).splitSubjects,['가상미술']);
+  const result=await solveTimetable(model,{},api,{limits:[5,0,0],workers:1});
+  assert.equal(result.status,'SUCCESS');
+  assert.equal(result.checker.ok,true);
+  assert.deepEqual(result.BAN_PLACE.filter(row=>row.sub==='가상진로').map(row=>[row.d,row.p]),[[4,1]]);
+  const art=result.BAN_PLACE.filter(row=>row.sub==='가상미술');
+  assert.deepEqual([...new Set(art.map(row=>row.d))].map(day=>art.filter(row=>row.d===day).length).sort(),[1,2]);
+  assert.equal(Object.hasOwn(result.options,'splitSubjects'),false);
+});
+
+test('only a cause probe preserves the original 2+1 exemption when the rule is off',async()=>{
+  const teacher='가상교사',subject='가상미술';
+  const model={...params.model,teachers:[teacher],gangsa:[],buja:[],classes:{1:1},blocks:[],
+    bans:[{grade:'1',cls:'1',subject,teacher,hours:3,art:true}]};
+  const options={calendar:[[0,2],[0,3],[1,2]],rules:Object.fromEntries(POLICY_RULES.map(({id})=>[id,id==='subjectOncePerDay']))};
+  const execution={limits:[5,0,0],workers:1};
+  const probe=await solveTimetable(model,options,api,{...execution,searchOnly:{splitExempt:[subject]}});
+  assert.equal(probe.stages[1].status,'OPTIMAL');
+  assert.equal(probe.checker.ok,null);
+  assert.ok(!Object.hasOwn(probe.options,'searchOnly'));
+  assert.ok(!Object.hasOwn(probe.options,'splitExempt'));
+  const ordinary=await solveTimetable(model,options,api,execution);
+  assert.equal(ordinary.status,'INFEASIBLE');
+  const enabled=await solveTimetable(model,{...options,rules:{...options.rules,artSplit:true}},api,execution);
+  assert.equal(enabled.status,'SUCCESS');
+  assert.equal(enabled.checker.ok,true);
+  assert.ok(!Object.hasOwn(enabled.options,'searchOnly'));
 });
 
 test('checker requires three placed lessons only for an enabled explicit split subject',()=>{

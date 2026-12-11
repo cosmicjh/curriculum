@@ -18,7 +18,7 @@ from tt_solver.checker import check
 from tt_solver.runner import run, read_json, atomic_json
 from tt_solver.server import make_server, Runs, serve
 from tt_solver.excel import write_excel
-from tt_solver.calendar import CELLS
+from tt_solver.calendar import CELLS, parameter_defaults
 import openpyxl
 
 
@@ -127,6 +127,25 @@ class EngineTests(unittest.TestCase):
         inherited.pop('splitSubjects')
         row['art']=True
         self.normalized(raw,inherited)
+        self.assertNotIn('실습', parameter_defaults(raw)['splitSubjects'])
+
+    def test_default_split_skips_one_hour_career_subject(self):
+        raw = full_class('3')
+        filler = raw['bans'][0]
+        raw['bans'] = [
+            dict(filler, subject='가상진로', hours=1, art=True),
+            dict(filler, subject='가상미술', hours=1, art=True),
+            dict(filler, subject='가상미술', hours=2),
+            dict(filler, hours=27),
+        ]
+        self.assertEqual(parameter_defaults(raw)['splitSubjects'], ['가상미술'])
+        model, options = self.normalized(raw)
+        result = solve(model, options, (5,0,0))
+        self.assertEqual(result['status'], 'SUCCESS')
+        self.assertTrue(check(model,result,options)['ok'])
+        self.assertEqual([(r['d'],r['p']) for r in result['BAN_PLACE'] if r['sub']=='가상진로'], [(4,1)])
+        art = [r for r in result['BAN_PLACE'] if r['sub']=='가상미술']
+        self.assertEqual(sorted(sum(r['d']==day for r in art) for day in {r['d'] for r in art}), [1,2])
 
     def test_checker_requires_three_placements_only_for_enabled_explicit_split(self):
         raw=full_class()

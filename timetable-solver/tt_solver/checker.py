@@ -23,7 +23,8 @@ def check(model, result, options):
     lead = options.get('leadExclusion', defaults['leadExclusion'])
     lead_cells = set(map(tuple, lead['cells']))
     fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
-    split = options.get('splitSubjects')
+    split = set(options.get('splitSubjects', defaults['splitSubjects']))
+    explicit_split = 'splitSubjects' in options
     available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()} if rules.get('teacherAvailability', True) else {}
     maxima = options.get('dailyMax', defaults['dailyMax'])
     endpoints = first_last_periods(by_day, options.get('firstLastDays', defaults['firstLastDays']))
@@ -84,7 +85,7 @@ def check(model, result, options):
                     moving.add((g,r['sub'],d,p))
                 else:
                     cls_cells[g,r['cls'],d,p] += 1
-                    art = rules.get('artSplit', True) and (bool(original.get('art')) if split is None else original['subject'] in split)
+                    art = rules.get('artSplit', True) and original['subject'] in split
                     groups[g,r['cls'],r['sub'],t,art].append((d,p))
                     if rules.get('leadFridayFirst', True) and t in options.get('buja', model['buja']) and r['sub'] not in lead['exceptSubjects']:
                         require((d,p) not in lead_cells, '부장 제외 칸' if 'leadExclusion' in options else '부장 금1')
@@ -108,7 +109,7 @@ def check(model, result, options):
         daily = Counter(d for d,p in cells)
         if art:
             pairs = sum((d,p+1) in cells for d,p in cells if p != 4 and p+1 in by_day[d])
-            require(max(daily.values(), default=0) <= 2 and pairs == 1 and (split is None or len(cells) == 3), '지정 과목 2+1 연강' if split is not None else '미술 2+1 연강')
+            require(max(daily.values(), default=0) <= 2 and pairs == 1 and (not explicit_split or len(cells) == 3), '지정 과목 2+1 연강' if explicit_split else '미술 2+1 연강')
         elif rules.get('subjectOncePerDay', True) and t not in gangsa:
             allow = sub in options.get('pairAllowList', [])
             require(max(daily.values(), default=0) <= (2 if allow else 1), '하루 과목 횟수')

@@ -2,7 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 import json
-from .calendar import GRID, CELLS, DAYS, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults
+from .calendar import GRID, CELLS, DAYS, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults, ineligible_split_subjects
 
 POLICY_RULE_IDS = (
     'leadFridayFirst', 'teacherAvailability', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
@@ -195,11 +195,7 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
             if not subjects(split):
                 errors.append('2+1 과목은 반수업 과목명 배열이어야 합니다.')
             elif split and rules.get('artSplit', True):
-                grouped_hours = Counter()
-                for row in m['bans']:
-                    group = (row['subject'], row['grade'], row['cls'], row['teacher'])
-                    grouped_hours[group] += row['hours']
-                ineligible = {sub for (sub,*_),n in grouped_hours.items() if n != 3}
+                ineligible = ineligible_split_subjects(m['bans'])
                 for sub in dict.fromkeys(split):
                     if sub in ineligible:
                         errors.append(f'{sub}: 2+1 과목의 학급·교사별 반수업은 주 3시간이어야 합니다.')
@@ -266,8 +262,6 @@ def result_parameters(model, options):
     result = dict(options)
     for key, default in parameter_defaults(model, calendar_cells(options)).items():
         if key not in options:
-            continue
-        if key == 'splitSubjects' and any(r['subject'] in options[key] and not r.get('art') for r in model['bans']):
             continue
         if canonical(key, options[key]) == canonical(key, default):
             del result[key]

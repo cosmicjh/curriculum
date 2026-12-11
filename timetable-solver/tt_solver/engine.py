@@ -34,7 +34,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     defaults = parameter_defaults(m, cells)
     lead = options.get('leadExclusion', defaults['leadExclusion'])
     fixed = options.get('fixedPlacements', defaults['fixedPlacements'])
-    split = options.get('splitSubjects')
+    split = set(options.get('splitSubjects', defaults['splitSubjects']))
     available = {t:set(map(tuple, cs)) for t,cs in options.get('teacherAvailability', {}).items()} if rules.get('teacherAvailability', True) else {}
     pa=set(pair_allow or []); gd_lim=gangsa_days or {}
     block_time_ban = (block_time_ban or {}) if rules.get('blockTimeBan', True) else {}
@@ -119,7 +119,7 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
             v={(d,p):cm.NewBoolVar(f'u{i}_{h}_{d}_{p}') for (d,p) in cells}
             placed=cm.NewBoolVar(f'pp{i}_{h}')
             cm.Add(sum(v.values())==placed); units.append({'cells':v,'placed':placed})
-        ban_unit[i]={'units':units,'g':g,'cls':l['cls'],'sub':l['subject'],'t':l['teacher'],'art':bool(l.get('art')) if split is None else l['subject'] in split}
+        ban_unit[i]={'units':units,'g':g,'cls':l['cls'],'sub':l['subject'],'t':l['teacher'],'art':l['subject'] in split}
     occ=defaultdict(list)
     for k,vs in place.items(): occ[k].extend(vs)
     for i,bu in ban_unit.items():

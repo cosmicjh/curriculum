@@ -38,7 +38,7 @@ test('only CP-SAT runtimes ship, the server excludes browser solvers, and header
   assert.match(await readFile('dist/solver/lib/LICENSE-Apache-2.0.txt','utf8'),/Apache License/);
   assert.match(await readFile('dist/solver/lib/NOTICE.txt','utf8'),/or-tools-wasm 1\.0\.0/);
   assert.match(await readFile('dist/solver.html','utf8'),/href="solver\/style\.css"><link rel="stylesheet" href="solver\/settings\.css"/);
-  for(const file of ['solver/settings.css','course-allocation/shared/timetable-rules.js','course-allocation/shared/timetable-diagnosis.js']){
+  for(const file of ['solver/settings.css','course-allocation/shared/timetable-rules.js','course-allocation/shared/timetable-diagnosis.js','course-allocation/shared/timetable-cause-finder.js']){
     assert((await readFile('dist/'+file)).length>0,file);
   }
   const headers=await readFile('dist/_headers','utf8');

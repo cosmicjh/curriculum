@@ -22,10 +22,11 @@ export function scoreBounds(weights={},hours=0,options={}){
   return [-a,a];
 }
 
-export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
+export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
   const {CpModel,LinearExpr:E}=api, cm=new CpModel(), sum=xs=>E.sum(xs);
   const rules=options.rules??{},CELLS=options.calendar??DEFAULT_CALENDAR,PBD=calendarDays(CELLS),REAL=PBD.map(realPeriods);
   const defaults=parameterDefaults(m,CELLS),lead=options.leadExclusion??defaults.leadExclusion,fixed=options.fixedPlacements??defaults.fixedPlacements;
+  const split=new Set(options.splitSubjects??defaults.splitSubjects);
   const availability=rules.teacherAvailability===false?{}:options.teacherAvailability??{};
   const available=(t,d,p)=>!Object.hasOwn(availability,t)||hasCell(availability[t],d,p);
   const eq=(a,b)=>cm.add(E.from(a).eq(b)), le=(a,b)=>cm.add(E.from(a).le(b));
@@ -67,7 +68,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   }
   for(const [i,l] of m.bans.entries()){
     const units=[];for(let h=0;h<l.hours;h++){const v=cells(`u${i}_${h}`),placed=cm.newBoolVar(`pp${i}_${h}`);eq(sum(values(v)),placed);units.push({cells:v,placed});}
-    banUnit.set(i,{units,g:l.grade,cls:l.cls,sub:l.subject,t:l.teacher,art:options.splitSubjects?.includes(l.subject)??!!l.art});
+    banUnit.set(i,{units,g:l.grade,cls:l.cls,sub:l.subject,t:l.teacher,art:split.has(l.subject)});
   }
   const raw=()=>{
     const r=new Map([...place].map(([k,vs])=>[k,[...vs]]));
@@ -82,7 +83,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true}={}){
   const normal=new Map(),art=new Map();
   for(const [i,bu] of banUnit)group(bu.art&&rules.artSplit!==false?art:normal,key(bu.g,bu.cls,bu.sub,bu.t),i);
   if(rules.subjectOncePerDay!==false)for(const [[g,cls,sub,t],idxs] of entries(normal)){
-    if(m.gangsa.includes(t))continue;
+    if(m.gangsa.includes(t)||searchOnly?.splitExempt.includes(sub))continue;
     for(let d=0;d<5;d++){
       const dv=idxs.flatMap(i=>banUnit.get(i).units.flatMap(u=>PBD[d].map(p=>[p,get(u.cells,d,p)])));
       const allow=options.pairAllowList?.includes(sub);le(sum(dv.map(x=>x[1])),allow?2:1);
@@ -195,8 +196,8 @@ export function extractResult(m,b,solution){
   return {SEC_PLACE,BAN_PLACE,UNPLACED,blockSlots};
 }
 
-export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=new Map(),warmStart}={}){
-  const b=buildCpModel(m,options,api,{dailyMin:stage!=='0'}),E=api.LinearExpr;
+export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=new Map(),warmStart,searchOnly}={}){
+  const b=buildCpModel(m,options,api,{dailyMin:stage!=='0',searchOnly}),E=api.LinearExpr;
   if(stage==='0'||stage==='1'){
     if(warmStart){const mapped=hintFromResult(m,warmStart,b);hint=mapped.hint;b.warmStart=mapped.stats;}applyHint(b,hint);if(b.total)b.cm.maximize(b.placed);else b.cm.minimize(0);
   }else{
@@ -320,7 +321,7 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
 
 const statusName=s=>typeof s==='number'?['UNKNOWN','MODEL_INVALID','FEASIBLE','INFEASIBLE','OPTIMAL'][s]??'UNKNOWN':s??'UNKNOWN';
 const sortedJSON=v=>Array.isArray(v)?v.map(sortedJSON):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sortedJSON(v[k])])):v;
-export async function solveTimetable(model,overrides={},api,{limits=[1800,600,120],warmStart,signal,onProgress,workers,executor='direct'}={}){
+export async function solveTimetable(model,overrides={},api,{limits=[1800,600,120],warmStart,signal,onProgress,workers,executor='direct',searchOnly}={}){
   const checked=validateModel(model,overrides,limits),m=checked.model,options=checked.options;
   try{if(warmStart!==undefined&&warmStart!==null)validateWarmStart(warmStart);}catch(e){checked.errors.push(e.message);}
   const digest=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(sortedJSON(model))));
@@ -350,7 +351,7 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
     for(const [i,name] of ['1','2','2.5'].entries()){
       if(signal?.aborted){result.status='CANCELLED';break;}
       if(i&&(limits[i]===0||(i===2&&bestMax===undefined))){result.stages.push({stage:name,status:'SKIPPED',objective:null,wall_time:0,adopted:false});continue;}
-      const b=buildStage(m,options,api,{stage:name,bestPlaced,bestMax,hint:i?strictHint:hint,warmStart:i?undefined:warmStart});
+      const b=buildStage(m,options,api,{stage:name,bestPlaced,bestMax,hint:i?strictHint:hint,warmStart:i?undefined:warmStart,searchOnly});
       if(b.warmStart)result.warmStart=b.warmStart;
       const out=await run(b,name,limits[i]);result.stages.push(out.stage);
       if(out.valid){
@@ -363,7 +364,7 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
       progress('stage-end',name);
     }
   }catch(error){if(signal?.aborted||error.name==='AbortError')result.status='CANCELLED';else throw error;}
-  if(result.BAN_PLACE){
+  if(result.BAN_PLACE&&!searchOnly){
     if(!result.scores)result.scores=checkTimetable(m,result,options).scores;
     result.checker=checkTimetable(m,result,options);if(!result.checker.ok&&result.status==='SUCCESS')result.status='검증 실패';
   }return result;

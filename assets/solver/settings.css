@@ -112,6 +112,28 @@
   display: none;
 }
 
+#cause-controls {
+  gap: 8px;
+}
+
+.solver-shell #cause-controls label,
+.solver-shell #cause-seconds {
+  margin: 0;
+}
+
+.solver-shell #cause-seconds {
+  width: auto;
+}
+
+#cause-results {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+#cause-list > li + li {
+  margin-top: 8px;
+}
+
 @media (max-width: 640px) {
   .settings-body .fixed-controls {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
