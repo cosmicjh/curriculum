@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {findTimetableCauses} from '../shared/timetable-cause-finder.js';
 import {DEFAULT_OPTIONS} from '../shared/timetable-cpsat.js';
+import {diagnoseModel} from '../shared/timetable-diagnosis.js';
 import {DEFAULT_CALENDAR,POLICY_RULES} from '../shared/timetable-rules.js';
 
 const teachers=['가상교사 A','가상교사 B','가상교사 C','가상교사 D'];
@@ -62,10 +63,10 @@ test('finds multiple independent rules and their minimal teacher, subject and ro
     }
   });
   assert.equal(report.kind,'single');
-  assert.deepEqual(report.causes.map(({rule,items})=>[rule,items]),[
-    ['dailyMin',[teachers[0],teachers[3]]],
-    ['artSplit',[art[1]]],
-    ['careerFridayFirst',['1학년 '+art[2]+' · 월2교시']]
+  assert.deepEqual(report.causes.map(({rule,groups,complete})=>[rule,groups,complete]),[
+    ['dailyMin',[[teachers[0],teachers[3]]],true],
+    ['artSplit',[[art[1]]],true],
+    ['careerFridayFirst',[['1학년 '+art[2]+' · 월2교시']],true]
   ]);
   assert.equal(report.checks,checks);
   assert.equal(report.unknown,0);
@@ -102,9 +103,97 @@ test('keeps constraints after UNKNOWN and VALIDATION_ERROR in combination and it
       return 'INFEASIBLE';
     }
   });
-  assert.deepEqual(items.causes[0].items,teachers.slice(0,2));
-  assert.equal(items.unknown,3);
-  assert.equal(items.timeouts,2);
+  assert.deepEqual(items.causes[0].groups,[teachers.slice(0,2)]);
+  assert.equal(items.causes[0].complete,false);
+  assert.equal(items.unknown,4);
+  assert.equal(items.timeouts,3);
+});
+
+test('finds four independent singleton conflicts and confirms the remainder is feasible',async()=>{
+  const report=await findTimetableCauses(model,options(['dailyMin']),{
+    solve:(_,probe)=>status(probe.rules.dailyMin&&teachers.some(t=>!probe.gangsa.includes(t)))
+  });
+  const [cause]=report.causes;
+  assert.equal(cause.complete,true);
+  assert.equal(cause.groups.length,4);
+  assert.deepEqual(cause.groups.flat().sort(),teachers);
+});
+
+test('excludes found groups from later rounds and restores temporary exclusions',async()=>{
+  const conflicts=[teachers.slice(0,2),teachers.slice(1,3),teachers.slice(2)];
+  const report=await findTimetableCauses(model,options(['dailyMin']),{
+    solve:(_,probe)=>status(probe.rules.dailyMin&&conflicts.some(group=>group.every(t=>!probe.gangsa.includes(t))))
+  });
+  assert.deepEqual(report.causes[0].groups,[conflicts[2],conflicts[0]]);
+  assert.equal(report.causes[0].complete,true);
+});
+
+test('starts with all diagnosed teachers, then searches the remaining teachers',async()=>{
+  const extra='가상교사 E';
+  const input={...model,teachers:[...teachers,extra],bans:[...model.bans,{...model.bans[0],teacher:extra,hours:10}],
+    teacherTotal:Object.fromEntries([...teachers.map(t=>[t,3]),[extra,10]])};
+  const settings=options(['dailyMin']);
+  const warnings=diagnoseModel(input,settings);
+  assert.deepEqual(warnings.map(({rule,item})=>[rule,item]),teachers.map(t=>['dailyMin',t]));
+  const report=await findTimetableCauses(input,settings,{
+    warnings:[...warnings,warnings[0],{rule:'dailyMax',item:extra},{rule:'dailyMin',item:'없는 교사'}],
+    solve:(_,probe)=>{
+      if(!probe.rules.dailyMin)return 'FEASIBLE';
+      assert.ok(teachers.every(t=>probe.gangsa.includes(t)));
+      return status(!probe.gangsa.includes(extra));
+    }
+  });
+  assert.deepEqual(report.causes[0].groups,[...teachers.map(t=>[t]),[extra]]);
+  assert.equal(report.causes[0].complete,true);
+});
+
+test('maps a class warning to the exact fixed placement row and a subject warning to its teacher',async()=>{
+  const teacher=teachers[0],subject='가상미술';
+  const input={...model,teachers:[teacher],bans:[{...model.bans[0],subject,art:false}],teacherTotal:{[teacher]:3}};
+  const fixedPlacements=[
+    {grade:'1',subject,cells:[[0,2],[0,3],[1,2]]},
+    {grade:'1',subject,cells:[[0,2]]}
+  ];
+  const settings=options(['careerFridayFirst','subjectOncePerDay'],{fixedPlacements,calendar:[[0,2],[0,3],[1,2]]});
+  const warnings=diagnoseModel(input,settings);
+  assert.deepEqual(warnings.map(({rule,item})=>[rule,item]),[['subjectOncePerDay',teacher],['careerFridayFirst',1]]);
+  const report=await findTimetableCauses(input,settings,{
+    warnings,
+    solve:(_,probe)=>{
+      if(probe.rules.subjectOncePerDay)assert.deepEqual(probe.gangsa,[teacher]);
+      if(probe.rules.careerFridayFirst)assert.deepEqual(probe.fixedPlacements,fixedPlacements.slice(0,1));
+      return 'FEASIBLE';
+    }
+  });
+  assert.deepEqual(report.causes.map(({groups,complete})=>[groups,complete]),[
+    [[[teacher]],true],
+    [[['1학년 '+subject+' · 월2교시']],true]
+  ]);
+  assert.equal(report.checks,3);
+});
+
+test('stops after five searched rounds and marks the result incomplete',async()=>{
+  const names=[...teachers,'가상교사 E','가상교사 F'];
+  const input={...model,teachers:names,bans:names.map((teacher,i)=>({...model.bans[0],cls:String(i+1),teacher}))};
+  const progress=[];
+  const report=await findTimetableCauses(input,options(['dailyMin']),{
+    solve:(_,probe)=>status(probe.rules.dailyMin&&names.some(t=>!probe.gangsa.includes(t))),
+    onProgress:info=>progress.push(info.target)
+  });
+  assert.equal(report.causes[0].groups.length,5);
+  assert.equal(new Set(report.causes[0].groups.flat()).size,5);
+  assert.equal(report.causes[0].complete,false);
+  assert.equal(progress.filter(target=>target.endsWith('나머지 항목')).length,4);
+});
+
+test('stops at an inconclusive remainder check while retaining diagnosis groups',async()=>{
+  const report=await findTimetableCauses(model,options(['dailyMin']),{
+    warnings:[{rule:'dailyMin',item:teachers[0]}],
+    solve:(_,probe)=>probe.rules.dailyMin?'UNKNOWN':'FEASIBLE'
+  });
+  assert.deepEqual(report.causes[0].groups,[[teachers[0]]]);
+  assert.equal(report.causes[0].complete,false);
+  assert.deepEqual([report.checks,report.unknown,report.timeouts],[2,1,1]);
 });
 
 test('expands availability to preserve exemptions and excludes individual instructor caps',async()=>{
@@ -121,8 +210,8 @@ test('expands availability to preserve exemptions and excludes individual instru
     }
   });
   assert.equal(report.kind,'single');
-  assert.deepEqual(report.causes.map(({rule,items})=>[rule,items]),[
-    ['teacherAvailability',[teachers[0]]],['gangsaDayCount',[teachers[3]]]
+  assert.deepEqual(report.causes.map(({rule,groups})=>[rule,groups]),[
+    ['teacherAvailability',[[teachers[0]]]],['gangsaDayCount',[[teachers[3]]]]
   ]);
 });
 
@@ -138,8 +227,8 @@ test('removes lead teachers, dependent rows and individual block bans',async()=>
       probe.rules.blockTimeBan&&Object.hasOwn(probe.blockTimeBan,'2B')
     )
   });
-  assert.deepEqual(report.causes.map(({rule,items})=>[rule,items]),[
-    ['leadFridayFirst',[teachers[1]]],['dependents',[dependents[2].subject+' ← 가상선택']],['blockTimeBan',['2B · 월3교시']]
+  assert.deepEqual(report.causes.map(({rule,groups})=>[rule,groups]),[
+    ['leadFridayFirst',[[teachers[1]]]],['dependents',[[dependents[2].subject+' ← 가상선택']]],['blockTimeBan',[['2B · 월3교시']]]
   ]);
 });
 
@@ -164,7 +253,7 @@ test('splits rows for the same block and retains shared cells until the last row
     }
   });
   assert.equal(sawRemainingRow,true);
-  assert.deepEqual(report.causes[0].items,['2A · 화2교시, 수3교시']);
+  assert.deepEqual(report.causes[0].groups,[['2A · 화2교시, 수3교시']]);
 });
 
 test('checks cancellation before the next solve and rejects an interrupted result',async()=>{

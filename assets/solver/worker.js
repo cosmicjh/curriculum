@@ -9,6 +9,7 @@ self.onmessage=async({data})=>{
     if(data.type==='find-causes'){
       const result=await findTimetableCauses(data.model,data.options,{
         blockBanRows:data.blockBanRows,
+        warnings:data.warnings,
         solve:async(model,options,probe)=>{
           const result=await solveTimetable(model,options,api,{...probe,limits:[data.seconds,0,0],workers:data.workers});
           return result.stages.find(stage=>stage.stage==='1')?.status??result.status;

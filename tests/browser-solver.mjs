@@ -157,7 +157,8 @@ try{
   await causeResults.waitFor({timeout:60000});
   assert.equal(await page.evaluate(()=>document.activeElement.id),'cause-summary');
   assert.match(await page.locator('#progress').getAttribute('data-cause-progress'),/\d+번째 확인 · /);
-  assert.match(await causeResults.innerText(),/판정 불가 0건[\s\S]*부장 제외 칸 · 가상강사/);
+  assert.match(await causeResults.innerText(),/판정 불가 0건[\s\S]*부장 제외 칸[\s\S]*가상강사 설정을 조정하세요\./);
+  assert.doesNotMatch(await causeResults.innerText(),/충돌이 더 있을 수 있습니다/);
   assert.equal(await leadRule.inputValue(),'true');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await causeResults.screenshot({path:'test-results/browser-solver-causes-mobile.png'});

@@ -1,6 +1,7 @@
 import {DAYS,DEFAULT_CALENDAR,POLICY_RULES,parameterDefaults} from './timetable-rules.js';
 
 const instructorDays={id:'gangsaDayCount',name:'강사 출근 일수'};
+const MAX_ROUNDS=5;
 const workRules=new Set(['firstLastDays','dailyMin','dailyMax','lunchBreak','maxRun3','subjectOncePerDay']);
 const cellsLabel=cells=>cells.map(([d,p])=>DAYS[d]+p+'교시').join(', ');
 const omitKeys=(record,skip)=>Object.fromEntries(Object.entries(record).filter(([key])=>!skip.includes(key)));
@@ -49,7 +50,7 @@ function relaxItems(rule,options,skip,blockBanRows){
   }
 }
 
-export async function findTimetableCauses(model,options,{solve,signal,onProgress,blockBanRows}){
+export async function findTimetableCauses(model,options,{solve,signal,onProgress,blockBanRows,warnings=[]}){
   const calendar=options.calendar??DEFAULT_CALENDAR;
   const blockRows=(blockBanRows??Object.entries(options.blockTimeBan).map(([block,cells])=>({block,cells}))).filter(row=>row.cells.length);
   const settings={...parameterDefaults(model,calendar),...options,calendar,
@@ -61,9 +62,9 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   const splitExempt=enabled.some(({id})=>id==='artSplit')?settings.splitSubjects:[];
   let checks=0,unknown=0,timeouts=0;
   const report=(kind,causes=[])=>({kind,causes,checks,unknown,timeouts});
-  const describe=({id,name},items=[])=>({rule:id,name,items:items.map(({label})=>label)});
+  const describe=({id,name})=>({rule:id,name});
 
-  async function infeasible(rules,target,relaxed={}){
+  async function check(rules,target,relaxed={}){
     signal?.throwIfAborted();
     checks++;
     onProgress?.({check:checks,target});
@@ -78,52 +79,68 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
     };
     const status=await solve(model,probe,{signal,searchOnly:{splitExempt}});
     signal?.throwIfAborted();
-    if(status==='INFEASIBLE')return true;
-    if(status==='OPTIMAL'||status==='FEASIBLE')return false;
+    if(status==='INFEASIBLE')return 'infeasible';
+    if(status==='OPTIMAL'||status==='FEASIBLE')return 'feasible';
     if(status!=='UNKNOWN'&&status!=='VALIDATION_ERROR')throw Error('원인 찾기 확인 오류: '+status);
     unknown++;
     if(status==='UNKNOWN')timeouts++;
-    return false;
+    return 'unknown';
   }
 
-  if(await infeasible([],'필수 규칙'))return report('required');
+  if(await check([],'필수 규칙')==='infeasible')return report('required');
   if(!enabled.length)return report('undetermined');
   const itemSettings={...settings,teacherAvailability:availability};
   const alone=[];
-  for(const rule of enabled)if(await infeasible([rule],rule.name)){
+  for(const rule of enabled){
     const items=ruleItems(rule.id,model,itemSettings,splitExempt,blockRows);
+    const seeds=items.filter(({id})=>warnings.some(warning=>warning.rule===rule.id&&warning.item===id));
+    if(!seeds.length&&await check([rule],rule.name)!=='infeasible')continue;
     if(!items.length)return report('required');
-    alone.push({rule,items});
+    alone.push({rule,items,seeds});
   }
 
   if(!alone.length){
     let remaining=enabled;
     for(const rule of enabled){
       const trial=remaining.filter(r=>r!==rule);
-      if(await infeasible(trial,rule.name+' 제외'))remaining=trial;
+      if(await check(trial,rule.name+' 제외')==='infeasible')remaining=trial;
     }
     return remaining.length?report('combination',remaining.map(rule=>describe(rule))):report('required');
   }
 
   const causes=[];
-  for(const {rule,items} of alone){
-    const excluded=[];
-    async function remove(batch){
-      if(!batch.length)return;
-      const skip=[...excluded,...batch].map(({id})=>id);
-      const target=rule.name+' · '+batch[0].label+(batch.length>1?' 외 '+(batch.length-1)+'건':'')+' 제외';
-      if(await infeasible([rule],target,relaxItems(rule.id,itemSettings,skip,blockRows)))excluded.push(...batch);
-      else if(batch.length>1){
-        const middle=Math.ceil(batch.length/2);
-        await remove(batch.slice(0,middle));
-        await remove(batch.slice(middle));
+  for(const {rule,items,seeds} of alone){
+    const groups=seeds.map(({label})=>[label]);
+    const excluded=new Set(seeds.map(({id})=>id));
+    const probe=(skip,target)=>check([rule],rule.name+' · '+target,relaxItems(rule.id,itemSettings,[...skip],blockRows));
+    const checkRemaining=()=>probe(excluded,'나머지 항목');
+    let remainingStatus=seeds.length?await checkRemaining():'infeasible';
+    for(let round=1;remainingStatus==='infeasible';round++){
+      const active=items.filter(({id})=>!excluded.has(id));
+      if(!active.length)return report('required');
+      const skipped=new Set(excluded);
+      async function remove(batch){
+        if(!batch.length)return;
+        const trial=new Set([...skipped,...batch.map(({id})=>id)]);
+        const target=batch[0].label+(batch.length>1?' 외 '+(batch.length-1)+'건':'')+' 제외';
+        if(await probe(trial,target)==='infeasible')for(const {id} of batch)skipped.add(id);
+        else if(batch.length>1){
+          const middle=Math.ceil(batch.length/2);
+          await remove(batch.slice(0,middle));
+          await remove(batch.slice(middle));
+        }
       }
+      const middle=Math.ceil(active.length/2);
+      await remove(active.slice(0,middle));
+      await remove(active.slice(middle));
+      const group=active.filter(({id})=>!skipped.has(id));
+      if(!group.length)return report('required');
+      groups.push(group.map(({label})=>label));
+      for(const {id} of group)excluded.add(id);
+      if(round===MAX_ROUNDS)break;
+      remainingStatus=await checkRemaining();
     }
-    const middle=Math.ceil(items.length/2);
-    await remove(items.slice(0,middle));
-    await remove(items.slice(middle));
-    if(excluded.length===items.length)return report('required');
-    causes.push(describe(rule,items.filter(item=>!excluded.includes(item))));
+    causes.push({...describe(rule),groups,complete:remainingStatus==='feasible'});
   }
   return report('single',causes);
 }

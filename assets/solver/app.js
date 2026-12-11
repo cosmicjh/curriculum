@@ -441,8 +441,17 @@ function renderCauses({kind,causes,unknown,timeouts}){
     blockTimeBan:'해당 블록의 금지 칸을 줄이세요.',
   };
   $('cause-summary').textContent=heading+` · 판정 불가 ${unknown}건 (시간 초과 ${timeouts}건)`+
-    (unknown?' · 일부 확인이 끝나지 않아 원인이 더 있을 수 있습니다.':'');
-  $('cause-list').innerHTML=causes.map(({rule,name,items})=>`<li><strong>${esc(name)}</strong>${items.length?' · '+items.map(esc).join(', '):''}<br>${advice[rule]??'해당 항목의 설정을 조정하거나 규칙을 끄세요.'}</li>`).join('');
+    (unknown?' · 일부 확인이 시간 안에 끝나지 않아 목록에 꼭 필요하지 않은 항목이 섞여 있을 수 있습니다. 확인 시간을 늘려 다시 실행할 수 있습니다.':'');
+  $('cause-list').innerHTML=causes.map(({rule,name,groups,complete})=>{
+    const conflicts=groups?.map((items,i)=>{
+      const prefix=groups.length>1||items.length>1?`충돌 ${i+1} · `:'';
+      const action=items.length>1?' · 이 중 하나 이상을 조정하세요.':' 설정을 조정하세요.';
+      return `<li>${prefix}${items.map(esc).join(', ')}${action}</li>`;
+    }).join('');
+    const more=complete===false?'<br>충돌이 더 있을 수 있습니다. 조정 후 다시 원인 찾기를 실행하세요.':'';
+    const remedy=advice[rule]??'해당 항목의 설정을 조정하거나 규칙을 끄세요.';
+    return `<li><strong>${esc(name)}</strong>${conflicts?`<ul>${conflicts}</ul>`:''}<div>${remedy}${more}</div></li>`;
+  }).join('');
   $('cause-list').hidden=!causes.length;
   $('cause-results').hidden=false;
   $('cause-summary').focus();
@@ -496,7 +505,7 @@ $('form').onsubmit=event=>{
           stages(result.stages);
           const parts=[result.status,...(result.errors??[])];
           if(result.status==='INFEASIBLE'){
-            causeInput={model:checked.model,options:checked.options,blockBanRows,workers};update();
+            causeInput={model:checked.model,options:checked.options,blockBanRows,workers,warnings};update();
             if(warnings.length)parts.push(`진단 경고 ${warnings.length}건. 1단계 배당 점검의 진단 경고 목록을 확인하세요.`);
           }
           message(parts.join(' · '));
