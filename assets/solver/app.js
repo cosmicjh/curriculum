@@ -210,7 +210,7 @@ function renderStats(){
   if(!summaryModel)return;const m=summaryModel,total=rows=>rows.reduce((n,r)=>n+r.hours,0),blocks=g=>[...new Map(m.blocks.filter(r=>r.grade===g).map(r=>[r.block,r.blockLen])).values()];
   const items=[['교사 수',m.teachers.length],['총 시수',total(m.bans)+total(m.blocks)],['반수업 시수',total(m.bans)],['이동수업 시수',total(m.blocks)],
     ...['2','3'].map(g=>[g+'학년 블록',`${blocks(g).length}개 · ${blocks(g).reduce((a,b)=>a+b,0)}시간`]),
-    ['2+1 결합',coupledSectionGroups(m.blocks).length+'쌍'],
+    ['2+1 결합',coupledSectionGroups(m.blocks).length+'개'],
     ['부장 수',model?document.querySelectorAll('input[name="buja"]:checked').length:m.buja.length],['강사 수',model?document.querySelectorAll('input[name="gangsa"]:checked').length:m.gangsa.length],['경고 수',issueCounts.warnings],['오류 수',issueCounts.errors]];
   $('allocation-stats').innerHTML=items.map(([label,value])=>`<div class="stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
 }
@@ -442,7 +442,8 @@ function renderCauses({kind,causes,unknown,timeouts}){
     lunchBreak:'교사 근무 규칙 → 점심 보장에서 위 교사의 두 4교시 배치를 허용하려면 규칙을 끄세요.',
     maxRun3:'교사 근무 규칙 → 최대 3연강에서 위 교사의 4연강 이상을 허용하려면 규칙을 끄세요.',
     subjectOncePerDay:'과목·블록 배치 → 같은 과목 하루 1회에서 위 교사의 과목을 하루 2회 허용에 추가하거나 규칙을 끄세요.',
-    artSplit:'과목·블록 배치 → 2+1 반수업 과목에서 위 과목의 선택을 해제하세요.',
+    artSplit:'과목·블록 배치 → 2+1 반수업 과목에서 위 과목의 선택을 해제하세요.'+(causeInput.options.rules?.subjectOncePerDay!==false
+      ?' 해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요.':''),
     careerFridayFirst:'과목·블록 배치 → 고정 배치에서 위 학년·과목 줄의 칸을 늘리거나 그 줄을 삭제하세요.',
     dependents:'과목·블록 배치 → 종속 과목에서 위 과목 줄의 따르는 과목을 줄이거나 그 줄을 삭제하세요.',
     blockTimeBan:'과목·블록 배치 → 블록 금지 칸에서 위 블록 줄의 체크 칸을 줄이거나 그 줄을 삭제하세요.',

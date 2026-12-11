@@ -47,7 +47,7 @@ try{
   const allocationStats=page.locator('#allocation-stats .stat');
   const coupledCount=allocationStats.filter({hasText:'2+1 결합'}).locator('strong');
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await allocationStats.count(),11);
-  assert.equal(await coupledCount.innerText(),'0쌍');
+  assert.equal(await coupledCount.innerText(),'0개');
   assert.equal(await page.locator('#preset').inputValue(),'normal');
   const defaultWorkers=await page.locator('#workers').inputValue();
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
@@ -289,8 +289,35 @@ try{
   await h.sql("UPDATE ca_sheets SET payload=?,revision=8 WHERE id='test'",JSON.stringify(S.departmentPart(source,'test')));
   await page.locator('#reload').click();
   await page.locator('#run:enabled').waitFor();
-  assert.equal(await coupledCount.innerText(),'1쌍');
+  assert.equal(await coupledCount.innerText(),'1개');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const placementSummary=page.locator('#summary-placement');
+  if(!await placementSummary.evaluate(el=>el.closest('details').open))await placementSummary.click();
+  for(const enabled of [true,false]){
+    await page.locator('#rule-subjectOncePerDay').selectOption(String(enabled));
+    // Supply an artSplit conflict so only the screen's advice depends on the rule switch.
+    await page.evaluate(()=>{
+      const NativeWorker=window.Worker;
+      let active;
+      window.Worker=class{
+        constructor(){active=this;}
+        postMessage(){}
+        terminate(){}
+      };
+      try{
+        document.getElementById('run').click();
+        active.onmessage({data:{type:'result',result:{status:'INFEASIBLE',stages:[]}}});
+        document.getElementById('cause-find').click();
+        active.onmessage({data:{type:'cause-result',result:{kind:'single',unknown:0,timeouts:0,
+          causes:[{rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true}]}}});
+      }finally{window.Worker=NativeWorker;}
+    });
+    const advice=await causeResults.innerText();
+    assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
+    const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
+    assert.equal(followUp.test(advice),enabled);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
   for(const role of ['teacher','student']){
     const session=await h.login(role),context=await browser.newContext();
     await context.addCookies(session.cookie.split('; ').filter(Boolean).map(value=>{const i=value.indexOf('=');return {name:value.slice(0,i),value:value.slice(i+1),domain:'127.0.0.1',path:'/',secure:true,httpOnly:true,sameSite:'Strict'};}));
