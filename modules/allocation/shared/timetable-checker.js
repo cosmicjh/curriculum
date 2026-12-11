@@ -1,5 +1,5 @@
 // Independent of the model builder and WASM runtime.
-import {RT,DEFAULT_CALENDAR,calendarDays,firstLastPeriods,hasCell,parameterDefaults} from './timetable-rules.js';
+import {RT,DEFAULT_CALENDAR,calendarDays,firstLastPeriods,hasCell,coupledSectionGroups,parameterDefaults} from './timetable-rules.js';
 
 const key=(...k)=>JSON.stringify(k);
 const inc=(m,...k)=>m.set(key(...k),(m.get(key(...k))??0)+1),count=(m,...k)=>m.get(key(...k))??0;
@@ -31,6 +31,8 @@ export function checkTimetable(model,result,options=result.options??model.option
   for(const [k,n] of lengths){const cells=slotBy.get(k)??[];require(cells.length===n&&new Set(cells.map(c=>c[0])).size===n,'블록 슬롯 수/하루 1회');}
   require([...gradeBlock.values()].every(v=>v===1),'동일 학년 블록 중복');
   const occupancy=new Map(),sections=new Map(),classes=new Map(),hours=new Map(),groups=new Map(),moving=new Set();
+  const coupledRows=new Map(),coupledCells=new Map();
+  coupledSectionGroups(model.blocks).forEach((rows,group)=>rows.forEach(i=>coupledRows.set(model.blocks[i].rowId??`blocks:${i}`,group)));
   for(const [kind,k] of [['blocks','SEC_PLACE'],['bans','BAN_PLACE'],['bans','UNPLACED']])for(const r of result[k]??[]){
     try{
       if(!r||!source.has(r.rowId))throw Error();const [originalKind,o]=source.get(r.rowId);
@@ -46,6 +48,7 @@ export function checkTimetable(model,result,options=result.options??model.option
       if(kind==='blocks'){
         require((slotBy.get(key(g,r.block))??[]).some(c=>key(...c)===key(d,p)),'이동수업과 블록 슬롯 불일치');
         inc(sections,g,r.block,r.div,r.sub,d,p);moving.add(key(g,r.sub,d,p));
+        if(coupledRows.has(r.rowId))inc(coupledCells,coupledRows.get(r.rowId),d,p);
       }else{
         inc(classes,g,r.cls,d,p);const k=key(g,r.cls,r.sub,t,split.has(o.subject)&&rules.artSplit!==false);if(!groups.has(k))groups.set(k,[]);groups.get(k).push([d,p]);
         if(rules.leadFridayFirst!==false&&(options.buja??model.buja).includes(t)&&!lead.exceptSubjects.includes(r.sub))require(!hasCell(lead.cells,d,p),options.leadExclusion?'부장 제외 칸':'부장 금1');
@@ -54,6 +57,7 @@ export function checkTimetable(model,result,options=result.options??model.option
     }catch{errors.add('결과 행 형식/rowId 오류');}
   }
   require([...occupancy.values()].every(v=>v===1),'교사 실제 시간 중복');require([...sections.values()].every(v=>v===1),'동일 (div, 과목) 슬롯 중복');
+  require([...coupledCells.values()].every(v=>v===1),'2+1 결합 분반 시간 중복');
   for(const [rid,[,row]] of source)require(count(hours,rid)===row.hours,'배당행 시수 불일치: '+rid);
   const classSet=new Set(model.bans.map(r=>key(r.grade,r.cls)));
   for(const [g,n] of Object.entries(model.classes??{}))for(let c=1;c<=n;c++)classSet.add(key(g,String(c)));

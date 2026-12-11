@@ -19,6 +19,7 @@ from tt_solver.runner import run, read_json, atomic_json
 from tt_solver.server import make_server, Runs, serve
 from tt_solver.excel import write_excel
 from tt_solver.calendar import CELLS, parameter_defaults
+from tt_solver.rules import coupled_section_groups
 import openpyxl
 
 
@@ -63,6 +64,46 @@ class EngineTests(unittest.TestCase):
         s=cp_model.CpSolver();s.parameters.max_time_in_seconds=5;s.parameters.num_search_workers=8
         status=s.Solve(cm)
         return m,o,s,status,values
+
+    def test_coupled_sections_use_subject_hours_within_grade_block_and_division(self):
+        row = dict(grade='2', block='2A', div='2A1', blockLen=3, subject='선택', teacher='가상강사', hours=2)
+        career = dict(row, subject='가상진로', teacher='가상강사2', hours=1)
+        split = dict(career, subject=row['subject'])
+        full = dict(row, subject='가상병렬', teacher='가상강사3', hours=3)
+        cases = [
+            ([row, career], [[0,1]]),
+            ([row, split], []),
+            ([row, dict(career, hours=2)], []),
+            ([row], []),
+            ([full], []),
+            ([row, career, full], [[0,1]]),
+            ([dict(row, hours=1), career, split], [[0,2,1]]),
+            *[([row, dict(career, **{key:value})], []) for key,value in
+              [('grade','3'), ('block','2B'), ('div','2A2')]],
+        ]
+        for rows, expected in cases:
+            with self.subTest(rows=rows):
+                self.assertEqual(coupled_section_groups(rows), expected)
+
+    def test_coupled_sections_reject_forced_overlap_with_all_policy_rules_off(self):
+        source = read_json(Path('modules/allocation/tests/fixtures/timetable-cpsat/coupled-sections/input.json'))
+        m, o = self.normalized(source['model'], dict(source['options'], rules=dict.fromkeys(POLICY_RULE_IDS, False)))
+        cm, slot, blocks, _, y, ban_unit, *_ = build(m, [], {}, options=o)
+        solver = cp_model.CpSolver()
+        self.assertIn(solver.Solve(cm), (cp_model.FEASIBLE, cp_model.OPTIMAL))
+        result = extract(m, solver, slot, blocks, y, ban_unit)
+        result['scores'] = check(m, result, o)['scores']
+        self.assertTrue(check(m, result, o)['ok'])
+        for i in (0, 1):
+            cm.Add(y[i,0] == 1)
+        self.assertEqual(solver.Solve(cm), cp_model.INFEASIBLE)
+
+    def test_coupled_section_checker_rejects_isolated_overlap(self):
+        cases = read_json(Path('modules/allocation/tests/fixtures/timetable-cpsat/checker-rules.json'))
+        case = next(c for c in cases if c['name'] == 'coupled-section-overlap')
+        options = dict(case['options'], rules=dict.fromkeys(POLICY_RULE_IDS, False))
+        self.assertTrue(check(case['model'], case['valid'], options)['ok'])
+        self.assertEqual(check(case['model'], case['invalid'], options)['errors'], ['2+1 결합 분반 시간 중복'])
 
     def test_rule_parameter_fixture_checks_and_validation(self):
         folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')

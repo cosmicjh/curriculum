@@ -9,7 +9,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import * as api from 'or-tools-wasm/cp-sat';
 import {validateModel,buildStage,solveTimetable,scoreBounds} from '../shared/timetable-cpsat.js';
 import {checkTimetable} from '../shared/timetable-checker.js';
-import {POLICY_RULES,parameterDefaults} from '../shared/timetable-rules.js';
+import {POLICY_RULES,coupledSectionGroups,parameterDefaults} from '../shared/timetable-rules.js';
 api.setCloudNoticeEnabled(false);
 after(async()=>api.terminateLoadedRuntimeThreads());
 const root=new URL('./fixtures/timetable-cpsat/',import.meta.url);
@@ -258,11 +258,38 @@ for(const c of ruleCases)test(`Python isolated checker rejection: ${c.name}`,()=
 test('isolated checker fixtures cover every required rule',()=>{
   assert.deepEqual(ruleCases.map(c=>c.name).sort(),[
     'teacher-real-overlap','class-hole-and-duplicate','row-hours','block-different-days','block-slot-count',
-    'same-grade-block-overlap','section-subject-overlap','block-forbidden-cell','lead-friday-first',
+    'same-grade-block-overlap','section-subject-overlap','coupled-section-overlap','block-forbidden-cell','lead-friday-first',
     'grade-three-career','first-period-day-count','last-period-day-count','daily-hours-lower','daily-hours-upper',
     'four-consecutive','lunch-two-fourth-periods','art-two-plus-one','dependent-subject','instructor-days',
     'two-per-day-separation','subject-once-per-day','score-recalculation',
   ].sort());
+});
+test('coupled sections use each subject’s total hours within a grade, block and division',()=>{
+  const row={grade:'2',block:'2A',div:'2A1',blockLen:3,subject:'선택',teacher:'가상강사',hours:2};
+  const career={...row,subject:'가상진로',teacher:'가상강사2',hours:1};
+  const split={...career,subject:row.subject};
+  const full={...row,subject:'가상병렬',teacher:'가상강사3',hours:3};
+  for(const [rows,expected] of [
+    [[row,career],[[0,1]]],
+    [[row,split],[]],
+    [[row,{...career,hours:2}],[]],
+    [[row],[]],
+    [[full],[]],
+    [[row,career,full],[[0,1]]],
+    [[{...row,hours:1},career,split],[[0,2,1]]],
+    ...[['grade','3'],['block','2B'],['div','2A2']].map(([key,value])=>[[row,{...career,[key]:value}],[]]),
+  ])assert.deepEqual(coupledSectionGroups(rows),expected);
+});
+test('WASM rejects a forced coupled overlap with every policy rule off',async()=>{
+  const {model,options}=await json(new URL('coupled-sections/input.json',root));
+  const rules=Object.fromEntries(POLICY_RULES.map(({id})=>[id,false]));
+  const v=validateModel(model,{...options,rules});
+  assert.deepEqual(v.errors,[]);
+  const b=buildStage(v.model,v.options,api,{stage:'1'});
+  for(const i of [0,1])b.cm.add(b.y.get(JSON.stringify([i,0])).eq(1));
+  const bytes=await api.CpSat.createModel(b.cm.modelProto);
+  const {response}=await api.CpSat.solveProto(bytes,{numWorkers:1,maxTimeInSeconds:10});
+  assert([3,'INFEASIBLE'].includes(response.status));
 });
 test('only the switched-off checker rules accept their isolated violations',()=>{
   const switches={
