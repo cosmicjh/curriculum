@@ -206,12 +206,18 @@ try{
     const request=page.waitForRequest(sheetSave);await save();assert.equal((await request).postDataJSON().data.operationId,firstId);
     assert.equal(await revision(),before+1);
   });
-  await step('교사 제출·관리자 확정·입력 재개',async()=>{
+  const serverStatus=async id=>(await h.sql("SELECT json_extract(payload,'$.department.status') AS status FROM ca_sheets WHERE id='"+id+"'")).results[0].status;
+  const waitForSaved=()=>frame.waitForFunction(()=>document.querySelector('.header-save')?.textContent==='저장됨');
+  const assertStatusSaved=async(id,status)=>{
+    await waitForSaved();
+    assert.equal(await serverStatus(id),status);
+  };
+  await step('교사 제출·관리자 확정·입력 재개 자동 저장',async()=>{
     await frame.locator('[data-view=validation]').click();await checkUi(page,'validation',artifactDirectory,frame);
     await button('submit').click();
     await frame.getByRole('dialog',{name:'배당표 제출',exact:true}).waitFor();
     await checkUi(page,'dialog',artifactDirectory,frame);
-    await submit('제출');await save();
+    await submit('제출');await assertStatusSaved('d1','submitted');
     await frame.locator('[data-view=sheet]').click();
     assert.equal(await background(planCell()),readOnly);
     assert.equal(await background(assignmentCells().first()),readOnly);
@@ -220,11 +226,11 @@ try{
     assert.equal(await background(planCell()),readOnly);
     assert.equal(await background(assignmentCells().first()),readOnly);
     await checkUi(page,'admin-sheet',artifactDirectory,frame);
-    await frame.locator('[data-view=validation]').click();await button('approve').click();await save();
+    await frame.locator('[data-view=validation]').click();await button('approve').click();await assertStatusSaved('d1','locked');
     await frame.locator('[data-view=sheet]').click();
     assert.equal(await background(planCell()),readOnly);
     assert.equal(await background(assignmentCells().first()),readOnly);
-    await frame.locator('[data-view=validation]').click();await button('reopen').click();await save();await frame.locator('[data-view=sheet]').click();
+    await frame.locator('[data-view=validation]').click();await button('reopen').click();await assertStatusSaved('d1','draft');await frame.locator('[data-view=sheet]').click();
   });
   await step('관리자 모드의 칸 명암과 미조회 교과군·탭 순서를 포함한 엑셀',async()=>{
     assert.equal(await excel().innerText(),'전체 엑셀 저장');
@@ -356,15 +362,27 @@ try{
   });
   await step('실제 sheet_locked 403에도 관리자 도구와 로컬 과목 입력이 유지된다',async()=>{
     await tab('d2').click();await frame.locator('[data-edit=teacher-name][data-id=teacher-d2]').waitFor();
-    await view('validation').click();await button('submit').click();await submit('제출');await saveDepartment('d2');
-    await button('reopen').click();await view('sheet').click();await addCourse('공통국어1');
+    await view('validation').click();await button('submit').click();await submit('제출');await assertStatusSaved('d2','submitted');
+    const conflict=route=>route.request().postDataJSON()?.path==='/sheets/d2'
+      ?route.fulfill({status:409,json:{ok:false,code:'conflict',error:'가상 저장 충돌'}}):route.fallback();
+    await page.route(courseApi,conflict);
+    try{
+      await button('reopen').click();
+      await frame.locator('#toast.error').filter({hasText:'가상 저장 충돌'}).waitFor();
+      await pending();
+      assert.equal(await serverStatus('d2'),'submitted');
+      assert(await button('submit').isVisible(),'입력 재개 변경이 저장 전 상태로 남는다');
+    }finally{await page.unroute(courseApi,conflict);}
+    await view('sheet').click();await addCourse('공통국어1');
     const newCourse=frame.locator('.plan-row').last(),courseId=await newCourse.getAttribute('data-course');
     await newCourse.locator('[data-action=configure-group]').first().click();await submit('적용');
     await button('new-teacher-subject').click();await frame.locator('[data-edit=teacher-course]').last().selectOption(courseId);
     const allocation=frame.locator('[data-edit=allocation]').last();
     await allocation.fill('3');await allocation.press('Tab');
+    const rejected=page.waitForResponse(r=>writeFor('/sheets/d2',r));
     await view('validation').click();await button('submit').click();await submit('제출');
-    assert.equal((await saveDepartment('d2',403)).code,'sheet_locked');
+    const response=await rejected;assert.equal(response.status(),403);assert.equal((await response.json()).code,'sheet_locked');
+    await pending();
     await tab('d1').click();await checkAdminCourseTools();await tab('d2').click();
     assert.equal(await frame.locator('.plan-row[data-course="'+courseId+'"]').count(),1);
     await dataAction('refresh');await submit('확인');await saved();
@@ -374,7 +392,7 @@ try{
     await tab('d2').dblclick();await tab('d2').press('F2');await tab('d2').press('Alt+ArrowRight');
     assert.equal(await frame.locator('.department-name-input').count(),0);assert.deepEqual(await order(),before);
     assert(await button('delete-dept').isDisabled());assert(await button('rename-dept').isDisabled());
-    await view('validation').click();await button('reopen').click();await saveDepartment('d2');
+    await view('validation').click();await button('reopen').click();await assertStatusSaved('d2','draft');
     await view('sheet').click();
   });
   const drag=async(from,to,cancel)=>{

@@ -948,6 +948,12 @@ document.addEventListener('focusout',event=>{
 window.addEventListener('resize',()=>closeDataMenu(true));
 window.addEventListener('blur',()=>closeDataMenu());
 
+function saveStatus(status,label){
+  const {id,name}=dept();
+  if(mutate(`${name} ${label}`,s=>C.changeStatus(s,id,status)))return saveSheet(id);
+  return false;
+}
+
 document.addEventListener('click',async event=>{
   const b=event.target.closest('button');
   if(b?.id==='data-menu-button'){
@@ -989,8 +995,8 @@ document.addEventListener('click',async event=>{
     'timetable-transfer':async()=>{requireImportAdmin();await ensureAllDepartments({stableGlobal:true});const data=C.timetableTransfer(state);download('시수배당_'+data.term+'.json',JSON.stringify(data,null,2),'application/json');},
     'restore':()=>{document.querySelector('#backup-file').value='';document.querySelector('#backup-file').click();},'csv':()=>download(`교과시수배당_${state.school.year}_${dept().name}.csv`,C.csv(state,dept().id),'text/csv;charset=utf-8'),
     'save-sheet':()=>saveSheet(b.dataset.id),'refresh':refreshServer,'switch-term':openTermDialog,'print-form':printBlankForm,'close-dialog':()=>dialog.close(),
-    'submit':()=>{const issues=C.validate(state,dept().id);if(issues.length){toast(`${issues.length}개 확인 항목을 해결하세요.`,true);return;}confirmDialog('배당표 제출','제출하면 수정을 잠급니다. 관리자가 입력을 다시 열 수 있습니다.',()=>mutate(`${dept().name} 제출`,s=>C.changeStatus(s,dept().id,'submitted')),'제출');},
-    'approve':()=>mutate(`${dept().name} 관리자 확정`,s=>C.changeStatus(s,dept().id,'locked')),'reopen':()=>mutate(`${dept().name} 입력 다시 열기`,s=>C.changeStatus(s,dept().id,'draft')),
+    'submit':()=>{const issues=C.validate(state,dept().id);if(issues.length){toast(`${issues.length}개 확인 항목을 해결하세요.`,true);return;}confirmDialog('배당표 제출','제출하면 수정을 잠급니다. 관리자가 입력을 다시 열 수 있습니다.',()=>saveStatus('submitted','제출'),'제출');},
+    'approve':()=>saveStatus('locked','관리자 확정'),'reopen':()=>saveStatus('draft','입력 다시 열기'),
     'fix-issue':()=>{const x=C.validate(state,dept().id)[Number(b.dataset.index)];if(!x)return;if(!draft()){toast('입력을 다시 열어 주세요.',true);return;}if(x.type==='pool')poolDialog(x.groupId);else if(x.type==='structure')groupDialog(x.courseId,state.groups.find(g=>g.id===x.groupId).label);else if(x.type==='alias')aliasDialog();else{ui.view='sheet';render();if(x.type==='teacher')focusCell(`[data-edit=teacher-name][data-id="${x.teacherId}"]`);else toast('배당표에서 해당 과목의 분반 시수를 확인하세요.');}}
   };try{await actions[b.dataset.action]?.();}catch(err){if(dialog.open)document.querySelector('#dialog-error').textContent=err.message;else toast(err.message,true);}
 });
