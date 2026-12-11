@@ -13,6 +13,7 @@ export function checkTimetable(model,result,options=result.options??model.option
   const rules=options.rules??{},CELLS=options.calendar??DEFAULT_CALENDAR,PBD=calendarDays(CELLS);
   const valid=(d,p)=>Number.isInteger(d)&&Number.isInteger(p)&&!!PBD[d]?.includes(p);
   const defaults=parameterDefaults(model,CELLS),lead=options.leadExclusion??defaults.leadExclusion,fixed=options.fixedPlacements??defaults.fixedPlacements;
+  const split=new Set(options.splitSubjects??defaults.splitSubjects);
   const availability=rules.teacherAvailability===false?{}:options.teacherAvailability??{},maxima=options.dailyMax??defaults.dailyMax;
   const endpoints=firstLastPeriods(PBD,options.firstLastDays??defaults.firstLastDays);
   const runs3=pairs(3,rules.lunchBreak===false),runs4=rules.maxRun3===false?[]:pairs(4,rules.lunchBreak===false);
@@ -46,7 +47,7 @@ export function checkTimetable(model,result,options=result.options??model.option
         require((slotBy.get(key(g,r.block))??[]).some(c=>key(...c)===key(d,p)),'이동수업과 블록 슬롯 불일치');
         inc(sections,g,r.block,r.div,r.sub,d,p);moving.add(key(g,r.sub,d,p));
       }else{
-        inc(classes,g,r.cls,d,p);const k=key(g,r.cls,r.sub,t,(options.splitSubjects?.includes(o.subject)??!!o.art)&&rules.artSplit!==false);if(!groups.has(k))groups.set(k,[]);groups.get(k).push([d,p]);
+        inc(classes,g,r.cls,d,p);const k=key(g,r.cls,r.sub,t,split.has(o.subject)&&rules.artSplit!==false);if(!groups.has(k))groups.set(k,[]);groups.get(k).push([d,p]);
         if(rules.leadFridayFirst!==false&&(options.buja??model.buja).includes(t)&&!lead.exceptSubjects.includes(r.sub))require(!hasCell(lead.cells,d,p),options.leadExclusion?'부장 제외 칸':'부장 금1');
         if(rules.careerFridayFirst!==false)for(const row of fixed)if(row.grade===g&&row.subject===r.sub)require(hasCell(row.cells,d,p),options.fixedPlacements?'고정 배치':'3학년 진로 금1');
       }

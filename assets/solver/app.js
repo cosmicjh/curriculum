@@ -44,6 +44,7 @@ export function readRunSettings(root){
 async function start(){
 const $=id=>document.getElementById(id),presets={fast:[0,120,60,30],normal:[0,1800,600,120],thorough:[0,3600,1200,300]},timeIds=['startLimit','limit1','limit2','limit3'];
 let model=null,result=null,saved=null,warm=null,worker=null,wake=null,loading=false,fileReading=false,loadId=0,fileId=0,stage='준비',began=0,stageBegan=0;
+let causeInput=null,findingCause=false;
 let summaryModel=null,exportIssues={errors:[],warnings:[]},issueCounts={errors:0,warnings:0};
 const drafts=new Map();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -93,6 +94,13 @@ function update(){
   for(const el of $('form').elements)if(!['run','cancel'].includes(el.id))el.disabled=!!worker||loading||fileReading||!model||el.hasAttribute('data-unavailable');
   $('warm-run').querySelector('[value=saved]').disabled=!saved;
   $('block-add').disabled=!!worker||loading||fileReading||!model?.blocks.length;
+  $('cause-controls').hidden=!causeInput;
+  $('cause-find').disabled=$('cause-seconds').disabled=!causeInput||!!worker||loading||fileReading;
+}
+function clearCause(){
+  causeInput=null;
+  $('cause-controls').hidden=true;
+  $('cause-results').hidden=true;
 }
 const subjects=()=>[...new Set([...model.bans,...model.blocks].map(r=>r.subject))].sort((a,b)=>a.localeCompare(b,'ko'));
 const banSubjects=grade=>[...new Set(model.bans.filter(r=>!grade||r.grade===grade).map(r=>r.subject))].sort((a,b)=>a.localeCompare(b,'ko'));
@@ -176,6 +184,7 @@ function apply(o){
   filterTeachers();renderStats();settingsSummaries();
 }
 function checkSettings(){
+  clearCause();
   if(!model)return;
   const {options,limits,workers}=readRunSettings(document);
   const checked=validateModel(model,options,limits),solverErrors=checked.errors;
@@ -263,6 +272,7 @@ function warmSummary(){
   $('warm-summary').textContent=`학기 ${warm.source?.term??'정보 없음'} · 현재 학기 ${model.source.term} · rowId 대응 ${matched}/${old.size} (${old.size?Math.round(100*matched/old.size):0}%) · 0단계는 생략합니다.`;
 }
 async function load(){
+  clearCause();
   persist();
   const id=++loadId;loading=true;model=null;result=null;saved=null;warm=null;++fileId;fileReading=false;
   summaryModel=null;$('allocation-stats').replaceChildren();renderDiagnosis([]);
@@ -295,7 +305,7 @@ async function load(){
     if(error.code==='AUTH_REQUIRED')showLogin('관리자 로그인이 필요합니다.');
   }finally{if(id===loadId){loading=false;update();}}
 }
-function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
+function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;clearCause();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
 async function open(){
   try{await TTApi.request('adminBootstrap',{workspaceOnly:true});$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('auth-message').textContent=crossOriginIsolated?'':'계산에 필요한 보안 헤더가 없습니다. Worker 도메인에서 이 페이지를 열어 주세요.';await load();}
   catch(error){showLogin(error.code==='AUTH_REQUIRED'?'관리자 로그인이 필요합니다.':error.message);}
@@ -311,6 +321,7 @@ buildSettingsPanels();
 $('buja-search').oninput=filterTeachers;
 $('preset').onchange=()=>{if(presets[$('preset').value])timeIds.forEach((k,i)=>$(k).value=presets[$('preset').value][i]);presetSummary();checkSettings();update();persist();};
 $('form').addEventListener('input',event=>{
+  if(event.target.id==='cause-seconds')return;
   if(timeIds.includes(event.target.id))presetSummary();
   if(event.target.closest('#advanced')){checkSettings();update();}
   if(event.target.closest('#settings-panels'))return;
@@ -318,6 +329,7 @@ $('form').addEventListener('input',event=>{
 });
 $('form').addEventListener('change',event=>{
   const target=event.target;
+  if(target.id==='cause-seconds')return;
   if(target.closest('[data-calendar-grid]'))syncCalendar();
   if(target.closest('#splitSubjects'))$('splitSubjects').removeAttribute('data-inherited');
   if(target.matches('[data-fixed-grade]')){
@@ -366,11 +378,58 @@ $('settings').onchange=async()=>{
 function stages(items){
   $('stages').innerHTML='<div class="table-wrap"><table><thead><tr><th>단계</th><th>상태</th><th>목적값</th><th>소요 초</th><th>채택</th></tr></thead><tbody>'+items.map(s=>`<tr><td>${esc(s.stage)}</td><td>${esc(s.status)}</td><td>${esc(s.objective??'—')}</td><td>${Number(s.wall_time).toFixed(2)}</td><td>${s.adopted?'채택':''}</td></tr>`).join('')+'</tbody></table></div>';
 }
-function clock(){if(worker)$('progress').textContent=`${stage} · 전체 ${Math.floor((performance.now()-began)/1000)}초 · 단계 ${Math.floor((performance.now()-stageBegan)/1000)}초`;}
+function clock(){if(worker&&!findingCause)$('progress').textContent=`${stage} · 전체 ${Math.floor((performance.now()-began)/1000)}초 · 단계 ${Math.floor((performance.now()-stageBegan)/1000)}초`;}
 setInterval(clock,1000);
 async function lock(){try{if('wakeLock' in navigator){const requested=await navigator.wakeLock.request('screen');if(worker)wake=requested;else await requested.release();}}catch{/* The calculation works without a wake lock. */}}
 document.addEventListener('visibilitychange',()=>{if(worker&&!document.hidden)lock();});
-function stop(text){worker?.terminate();worker=null;wake?.release().catch(()=>{});wake=null;$('keep-open').hidden=true;message(text);$('progress').textContent=text;update();}
+function stop(text){
+  const restoreFocus=findingCause&&document.activeElement===$('cancel');
+  worker?.terminate();worker=null;wake?.release().catch(()=>{});wake=null;$('keep-open').hidden=true;
+  if(!findingCause)message(text);
+  findingCause=false;$('progress').textContent=text;update();
+  if(restoreFocus)$('cause-find').focus();
+}
+function renderCauses({kind,causes,unknown,timeouts}){
+  const heading={
+    required:'필수 규칙만으로도 해가 없습니다(배당·블록 구성 확인).',
+    single:'단독으로 해가 없는 규칙',
+    combination:unknown?'해가 없는 규칙 조합 후보':'해가 없는 규칙 조합',
+    undetermined:'원인을 판정하지 못했습니다.',
+  }[kind];
+  const advice={
+    gangsaDayCount:'출근 가능 일수를 늘리세요.',
+    teacherAvailability:'배치 가능 칸을 늘리세요.',
+    firstLastDays:'최소 일수를 줄이거나 교사별 배치 가능 칸을 지정하세요.',
+    dailyMin:'최소 시수를 낮추거나 교사별 배치 가능 칸을 지정하세요.',
+    dailyMax:'요일별 최대 시수를 늘리세요.',
+    artSplit:'해당 과목의 2+1 선택을 해제하세요.',
+    careerFridayFirst:'고정 배치 칸을 늘리세요.',
+    blockTimeBan:'해당 블록의 금지 칸을 줄이세요.',
+  };
+  $('cause-summary').textContent=heading+` · 판정 불가 ${unknown}건 (시간 초과 ${timeouts}건)`+
+    (unknown?' · 일부 확인이 끝나지 않아 원인이 더 있을 수 있습니다.':'');
+  $('cause-list').innerHTML=causes.map(({rule,name,items})=>`<li><strong>${esc(name)}</strong>${items.length?' · '+items.map(esc).join(', '):''}<br>${advice[rule]??'해당 항목의 설정을 조정하거나 규칙을 끄세요.'}</li>`).join('');
+  $('cause-list').hidden=!causes.length;
+  $('cause-results').hidden=false;
+}
+$('cause-find').onclick=()=>{
+  if(!causeInput||worker)return;
+  $('cause-results').hidden=true;
+  findingCause=true;
+  try{
+    worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
+    const active=worker;
+    active.onmessage=({data})=>{
+      if(worker!==active)return;
+      if(data.type==='cause-progress')$('progress').textContent=`${data.progress.check}번째 확인 · ${data.progress.target}`;
+      else if(data.type==='cause-result'){stop('원인 찾기 완료');renderCauses(data.result);}
+      else if(data.type==='error')stop('원인 찾기 오류 · '+data.message);
+    };
+    active.onerror=()=>stop('원인 찾기 워커가 중단되었습니다.');
+    active.postMessage({type:'find-causes',...causeInput,seconds:Number($('cause-seconds').value)});
+    $('keep-open').hidden=false;$('progress').textContent='원인 찾기 준비 중';update();$('cancel').focus();lock();
+  }catch(error){stop('원인 찾기 오류 · '+error.message);}
+};
 function renderResult(){
   $('result-section').hidden=false;$('result-status').textContent=`${result.status} · ${result.checker.status}`;
   const scores=result.scores??{};
@@ -391,7 +450,7 @@ $('form').onsubmit=event=>{
     if(!Number.isInteger(workers)||workers<1||workers>32)throw Error('워커 수는 1~32 정수로 입력하세요.');
     if(warm)validateWarmStart(warm);
     const warnings=diagnoseModel(checked.model,checked.options);renderDiagnosis(warnings);
-    result=null;$('result-section').hidden=true;$('storage-status').textContent='';$('stages').replaceChildren();
+    result=null;clearCause();$('result-section').hidden=true;$('storage-status').textContent='';$('stages').replaceChildren();
     worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});const active=worker;began=stageBegan=performance.now();stage='엔진 준비';
     active.onmessage=async({data})=>{
       if(worker!==active)return;
@@ -405,9 +464,10 @@ $('form').onsubmit=event=>{
         else{
           stages(result.stages);
           const parts=[result.status,...(result.errors??[])];
-          if(result.status==='INFEASIBLE')parts.push(warnings.length
-            ?`진단 경고 ${warnings.length}건. 1단계 배당 점검의 진단 경고 목록을 확인하세요.`
-            :'규칙을 하나씩 꺼서 원인을 찾으세요');
+          if(result.status==='INFEASIBLE'){
+            causeInput={model:checked.model,options:checked.options,workers};update();
+            if(warnings.length)parts.push(`진단 경고 ${warnings.length}건. 1단계 배당 점검의 진단 경고 목록을 확인하세요.`);
+          }
           message(parts.join(' · '));
         }
       }
@@ -416,7 +476,7 @@ $('form').onsubmit=event=>{
     active.postMessage({model,options:o,limits,workers,warmStart:warm});$('keep-open').hidden=false;message('계산 중');update();clock();lock();
   }catch(e){stop(e.message);}
 };
-$('cancel').onclick=()=>stop('계산을 취소했습니다.');
+$('cancel').onclick=()=>stop(findingCause?'원인 찾기를 취소했습니다.':'계산을 취소했습니다.');
 $('save').onclick=save;
 $('json').onclick=()=>{
   const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='result.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);

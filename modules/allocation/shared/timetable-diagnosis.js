@@ -46,10 +46,10 @@ export function diagnoseModel(model,options){
 
   if(rules.subjectOncePerDay!==false){
     const groups=new Map();
+    const split=new Set(options.splitSubjects??defaults.splitSubjects);
     for(const row of model.bans){
       const {grade,cls,subject,teacher,hours}=row;
-      const split=options.splitSubjects?.includes(subject)??row.art;
-      if(instructors.has(teacher)||(rules.artSplit!==false&&split))continue;
+      if(instructors.has(teacher)||(rules.artSplit!==false&&split.has(subject)))continue;
       const key=JSON.stringify([grade,cls,subject,teacher]);
       if(!groups.has(key))groups.set(key,{...row,hours:0});
       groups.get(key).hours+=hours;

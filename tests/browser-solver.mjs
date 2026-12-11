@@ -38,6 +38,8 @@ try{
   await page.locator('#login:visible').waitFor();await page.locator('#password').fill('1234');await page.locator('#login button').click();
   await page.locator('#run:enabled').waitFor();assert.equal(await page.locator('#validation').innerText(),'2027-1 · 점검 통과');
   const diagnosis=page.locator('#diagnosis-details'),runDiagnosis=page.locator('#run-diagnosis');
+  const causeControls=page.locator('#cause-controls'),causeResults=page.locator('#cause-results');
+  assert(await causeControls.isHidden());
   assert(await diagnosis.isHidden());
   assert(await page.getByText('통합시간표 2026-2',{exact:true}).isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -139,9 +141,29 @@ try{
   await leadRule.selectOption('true');
   assert(await diagnosis.isHidden());
   await page.locator('#run').click();
-  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('규칙을 하나씩 꺼서 원인을 찾으세요'),{},{timeout:60000});
+  await causeControls.waitFor({timeout:60000});
   assert.match(await page.locator('#message').innerText(),/INFEASIBLE/);
+  assert.equal(await page.getByLabel('확인당 시간').inputValue(),'30');
+  await page.getByLabel('확인당 시간').selectOption('10');
+  await resizeViewport(page,{width:390,height:844});
+  assert.equal(await page.evaluate(()=>{
+    const progress=document.getElementById('progress');
+    new MutationObserver(()=>{if(progress.textContent.includes('번째 확인'))progress.dataset.causeProgress=progress.textContent;})
+      .observe(progress,{childList:true});
+    document.getElementById('cause-find').click();
+    return ['run','reload','rule-leadFridayFirst','cause-find','cause-seconds'].every(id=>document.getElementById(id).disabled)
+      &&!document.getElementById('cancel').disabled;
+  }),true);
+  await causeResults.waitFor({timeout:60000});
+  assert.match(await page.locator('#progress').getAttribute('data-cause-progress'),/\d+번째 확인 · /);
+  assert.match(await causeResults.innerText(),/판정 불가 0건[\s\S]*부장 제외 칸 · 가상강사/);
+  assert.equal(await leadRule.inputValue(),'true');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await causeResults.screenshot({path:'test-results/browser-solver-causes-mobile.png'});
   await leadRule.selectOption('false');
+  assert(await causeControls.isHidden());
+  assert(await causeResults.isHidden());
+  await resizeViewport(page,{width:1440,height:960});
   assert.equal(await page.locator('#run').evaluate(run=>{
     run.click();
     return [...document.querySelectorAll('#form [data-policy-rule],#form input[name="buja"],#calendar input,#dailyMin select,#settings,#block-add')].every(control=>control.disabled);
@@ -214,5 +236,5 @@ try{
     const other=await context.newPage();await other.goto(base+'/solver.html');await other.locator('#login:visible').waitFor();assert(await other.locator('#workspace').isHidden());assert(await other.locator('#run').isDisabled());await context.close();
   }
   assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
-  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and infeasible guidance, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
+  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, WASM solve/check, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
 }finally{await browser?.close();await h.close();}

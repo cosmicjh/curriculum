@@ -60,11 +60,12 @@ export function ineligibleSplitSubjects(bans){
 export function parameterDefaults(model,calendar=DEFAULT_CALENDAR){
   const friday=hasCell(calendar,4,1)?[[4,1]]:[];
   const career=[...new Set(model.bans.filter(r=>r.grade==='3'&&r.subject.includes('진로')).map(r=>r.subject))];
+  const ineligible=ineligibleSplitSubjects(model.bans);
   return {
     calendar:DEFAULT_CALENDAR,
     leadExclusion:{cells:friday,exceptSubjects:[...new Set(model.bans.filter(r=>r.subject.includes('진로')).map(r=>r.subject))]},
     firstLastDays:FIRST_LAST,dailyMin:2,dailyMax:DAILY_MAX,
-    splitSubjects:[...new Set(model.bans.filter(r=>r.art).map(r=>r.subject))],
+    splitSubjects:[...new Set(model.bans.filter(r=>r.art===true&&!ineligible.has(r.subject)).map(r=>r.subject))],
     fixedPlacements:career.map(subject=>({grade:'3',subject,cells:friday})),
     teacherAvailability:{},
   };
@@ -80,8 +81,6 @@ export function resultParameters(model,options){
   };
   const result={...options};
   for(const [k,value] of Object.entries(parameterDefaults(model,options.calendar))){
-    // An explicit subject list also applies to unflagged rows of the same subject.
-    if(k==='splitSubjects'&&options.splitSubjects?.some(s=>model.bans.some(r=>r.subject===s&&!r.art)))continue;
     if(JSON.stringify(canonical(k,options[k]))===JSON.stringify(canonical(k,value)))delete result[k];
   }
   if(result.rules?.teacherAvailability===true){
