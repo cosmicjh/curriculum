@@ -24,7 +24,7 @@ try{
   await h.sql('INSERT INTO ca_sheets(id,payload,revision) VALUES(?,?,?)','test',JSON.stringify(S.departmentPart(source,'test')),7);
   const model=exportSolverModel(source).model,base=await h.listen();
   const redirect=await fetch(base+'/solver.html',{redirect:'manual'});assert.equal(redirect.status,307);assert.equal(new URL(redirect.headers.get('location'),base).pathname,'/solver');
-  for(const path of ['/solver','/solver.html','/solver/settings.css','/solver/worker.js','/solver/lib/wasm/cp_sat_runtime.wasm','/solver/lib/wasm/cp_sat_runtime_asyncify.wasm']){
+  for(const path of ['/solver','/solver.html','/solver/settings.css','/solver/xlsx.js','/solver/worker.js','/solver/lib/wasm/cp_sat_runtime.wasm','/solver/lib/wasm/cp_sat_runtime_asyncify.wasm']){
     const r=await fetch(base+path);assert(r.ok,path);assert.equal(r.headers.get('cross-origin-opener-policy'),'same-origin');assert.equal(r.headers.get('cross-origin-embedder-policy'),'require-corp');
   }
   for(const path of ['/','/admin','/admin.html','/teacher.html','/assets/app.js']){
@@ -107,6 +107,11 @@ try{
   assert.match(await page.locator('#summary-work').innerText(),/세부값 변경/);
   const teacherRows=page.locator('[data-teacher-row]'),fixedRows=page.locator('[data-fixed]');
   const teacherDays=teacherRows.first(),wednesday=teacherDays.locator('button[data-toggle-day="2"]');
+  assert.match(await page.locator('#rule-help-teacherAvailability').innerText(),/강사가 아닌 교사는 체크한 요일마다 1시간 이상 배치됩니다/);
+  assert.equal(await teacherDays.getByRole('table',{name:'교사 배치 가능 칸'}).count(),1);
+  assert.equal(await teacherDays.locator('caption,fieldset').count(),0);
+  assert.equal(await teacherDays.locator('thead th button[data-toggle-day] + select[data-day-hours]').count(),5);
+  assert.equal(await teacherDays.getByLabel('수요일 수업 시간').count(),1);
   assert.equal(await wednesday.getAttribute('aria-label'),'수요일 전체 해제');
   await wednesday.press('Enter');
   assert.equal(await teacherDays.locator('[data-cell][value^="2,"]:checked').count(),0);
@@ -247,6 +252,8 @@ try{
   assert.deepEqual(exactDays.map((_,d)=>result.BAN_PLACE.filter(row=>row.d===d).length),exactDays);
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
+  assert.match(new TextDecoder().decode(Uint8Array.from(bytes)),/주 31시간/);
+  await page.evaluate(()=>TTAssets.load('xlsx'));
   const workbook=await page.evaluate(bytes=>{const wb=XLSX.read(new Uint8Array(bytes),{type:'array',cellStyles:true});return {names:wb.SheetNames,data:wb.SheetNames.map(name=>({rows:XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:''}),widths:wb.Sheets[name]['!cols'].map(c=>c.wch)}))};},bytes);
   const excelOptions=workbook.data[3].rows.find(([label])=>label==='옵션')[1];
   assert.deepEqual(JSON.parse(excelOptions).teacherDayHours,{가상강사:exactDays});
@@ -266,6 +273,9 @@ try{
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert((await wednesday.boundingBox()).height>=44);
   assert((await dayHours.first().boundingBox()).height>=44);
+  const buttonBox=await wednesday.boundingBox(),selectBox=await dayHours.nth(2).boundingBox();
+  assert(selectBox.y>=buttonBox.y+buttonBox.height);
+  assert.equal(selectBox.x,buttonBox.x);
   await page.screenshot({path:'test-results/browser-solver-mobile.png',fullPage:true});
   for(const [id,value] of Object.entries({startLimit:'',limit3:'-1',workers:'0'}))await page.locator('#'+id).fill(value);
   assert.equal(await page.locator('#run').isDisabled(),true);
@@ -357,6 +367,7 @@ try{
     assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
     const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
     assert.equal(followUp.test(advice),enabled);
+    assert.match(advice,/이미 체크한 요일 안에서 칸을 늘리거나, 필요 없는 요일은 전체 해제하세요\./);
     assert.match(advice,/요일별 수업 시간 지정값을 조정하거나 해제하세요\./);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }

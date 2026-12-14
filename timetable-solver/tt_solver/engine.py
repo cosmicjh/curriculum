@@ -268,8 +268,11 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
     for t in m['teachers']:
         if t in gangsa: continue   # 일반교사 근무 규칙은 강사에게 적용하지 않음
         restricted = t in available
+        if restricted:
+            for d in sorted({day for day,p in available[t]}):
+                cm.Add(sum(occ_t[t,d,rt] for rt in real_by_day[d] if (t,d,rt) in occ_t) >= 1)
         # 1교시·7교시별 수업일 수 범위
-        if not restricted and rules.get('firstLastDays', True):
+        elif rules.get('firstLastDays', True):
             for tag, days, rt, (minimum,maximum) in first_last_periods(by_day, options.get('firstLastDays', FIRST_LAST)):
                 free=[]
                 for d in days:

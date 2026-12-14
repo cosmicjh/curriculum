@@ -125,9 +125,9 @@ function dependentRow(dep={subject:'',follows:[]}){
   const choices=[...new Set([...subjects(),...dep.follows])];
   return `<div class="dependent-row" data-dependent><div class="option-row"><label>주과목<select aria-label="종속 주과목">${selectOptions(subjects(),dep.subject,'주과목 선택')}</select></label><span class="relation-arrow" aria-hidden="true">←</span><button type="button" data-remove aria-label="종속 과목 삭제">삭제</button></div><fieldset class="follow-field"><legend>따르는 과목 · 여러 개 선택</legend><div class="follow-grid">${choices.map(s=>`<label class="teacher-choice"><input type="checkbox" value="${esc(s)}" ${dep.follows.includes(s)?'checked':''}><span>${esc(s)}${subjects().includes(s)?'':' (배당 없음)'}</span></label>`).join('')}</div></fieldset></div>`;
 }
-function cellGrid(label,cells,calendar,editableCalendar=false,toggleDays=false){
-  return `<table class="ban-grid" ${editableCalendar?'data-calendar-grid':''}><caption class="hint">${label}</caption>
-    <thead><tr><th scope="col">교시</th>${DAYS.map((d,i)=>`<th scope="col">${toggleDays?`<button type="button" data-toggle-day="${i}">${d}</button>`:d}</th>`).join('')}</tr></thead>
+function cellGrid(label,cells,calendar,editableCalendar=false,dayHeaders){
+  return `<table class="ban-grid" ${dayHeaders?`aria-label="${label}"`:''} ${editableCalendar?'data-calendar-grid':''}>${dayHeaders?'':`<caption class="hint">${label}</caption>`}
+    <thead><tr><th scope="col">교시</th>${DAYS.map((d,i)=>`<th scope="col">${dayHeaders?.[i]??d}</th>`).join('')}</tr></thead>
     <tbody>${PERIODS.map(p=>`<tr><th scope="row">${p}</th>${DAYS.map((d,i)=>{
       const unavailable=!editableCalendar&&!hasCell(calendar,i,p);
       return `<td class="${unavailable?'unavailable':''}"><input type="checkbox" data-cell value="${i},${p}" aria-label="${label} ${d} ${p}교시"
@@ -141,11 +141,11 @@ function blockRow(block='',cells=[],calendar=cellValues($('calendar'))){
 }
 function teacherRow(teacher='',cells=[],calendar=cellValues($('calendar')),hours=[]){
   const teachers=[...model.teachers].sort((a,b)=>a.localeCompare(b,'ko'));
-  const dayHours=DAYS.map((day,d)=>`<label>${day}<select data-day-hours aria-label="${day}요일 수업 시간">
-    <option value="">지정 없음</option>${Array.from({length:8},(_,n)=>`<option value="${n}" ${n===hours[d]?'selected':''}>${n}</option>`).join('')}</select></label>`).join('');
+  const dayHeaders=DAYS.map((day,d)=>`<button type="button" data-toggle-day="${d}">${day}</button>
+    <select data-day-hours aria-label="${day}요일 수업 시간">
+    <option value="">지정 없음</option>${Array.from({length:8},(_,n)=>`<option value="${n}" ${n===hours[d]?'selected':''}>${n}</option>`).join('')}</select>`);
   return `<div class="block-row" data-teacher-row><div class="option-row"><label>교사<select data-availability-teacher>${selectOptions(teachers,teacher,'교사 선택')}</select></label><button type="button" data-remove aria-label="교사 배치 가능 칸 삭제">삭제</button></div>
-    ${cellGrid('교사 배치 가능 칸',cells,calendar,false,true)}
-    <fieldset class="teacher-day-hours"><legend>요일별 수업 시간</legend><div class="setting-numbers">${dayHours}</div></fieldset></div>`;
+    ${cellGrid('교사 배치 가능 칸',cells,calendar,false,dayHeaders)}</div>`;
 }
 const dayCells=button=>[...button.closest('table').querySelectorAll(`[data-cell][value^="${button.dataset.toggleDay},"]:not([data-unavailable])`)];
 function updateDayButtons(){
@@ -461,7 +461,7 @@ function renderCauses({kind,causes,unknown,timeouts}){
   const advice={
     leadFridayFirst:'교사 역할 → 부장 제외 칸에서 제외 칸을 줄이거나 위 교사의 부장 지정을 해제하세요.',
     gangsaDayCount:'교사 역할 → 주당 출근 일수에서 위 강사의 일수를 늘리거나 제한을 해제하세요.',
-    teacherAvailability:'교사 역할 → 교사별 배치 가능 칸에서 위 교사의 체크 칸을 늘리거나 그 줄을 삭제하세요. 요일별 수업 시간 지정값을 조정하거나 해제하세요.',
+    teacherAvailability:'교사 역할 → 교사별 배치 가능 칸에서 해당 교사를 확인하세요. 이미 체크한 요일 안에서 칸을 늘리거나, 필요 없는 요일은 전체 해제하세요. 요일별 수업 시간 지정값을 조정하거나 해제하세요.',
     firstLastDays:'교사 근무 규칙 → 1·7교시 일수에서 위 교사에게 적용되는 최소 일수를 줄이거나 최대 일수를 늘리세요.',
     dailyMin:'교사 근무 규칙 → 하루 최소 시수에서 위 교사에게 적용되는 최소 시수를 줄이세요.',
     dailyMax:'교사 근무 규칙 → 하루 최대 시수에서 위 교사에게 적용되는 요일별 상한을 늘리세요.',
@@ -551,10 +551,15 @@ $('form').onsubmit=event=>{
 };
 $('cancel').onclick=()=>stop(findingCause?'원인 찾기를 취소했습니다.':'계산을 취소했습니다.');
 $('save').onclick=save;
-$('json').onclick=()=>{
-  const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='result.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+function download(data,type,filename){
+  const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');
+  a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$('json').onclick=()=>download(JSON.stringify(result,null,2),'application/json','result.json');
+$('excel').onclick=()=>{
+  try{download(makeWorkbook(model,result),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','result.xlsx');}
+  catch(e){message(e.message);}
 };
-$('excel').onclick=async()=>{const button=$('excel');button.disabled=true;const current=result,currentModel=model;try{const XLSX=await TTAssets.load('xlsx');XLSX.writeFile(makeWorkbook(XLSX,currentModel,current),'result.xlsx');}catch(e){message(e.message);}finally{button.disabled=false;}};
 window.addEventListener('beforeunload',event=>{if(worker){event.preventDefault();event.returnValue='';}});
 $('workers').value=Math.min(navigator.deviceMemory<8?4:8,navigator.hardwareConcurrency||4);
 update();await open();

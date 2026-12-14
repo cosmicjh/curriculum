@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
+import {runInNewContext} from 'node:vm';
 import '../scripts/build.mjs';
-const {workbookData,teacherRows}=await import('../dist/solver/excel.js');
+const {workbookData,teacherRows,makeWorkbook}=await import('../dist/solver/excel.js');
 
 test('friendly controls serialize the existing solver option and run-setting format',async()=>{
   const {readRunSettings}=await import('../dist/solver/app.js');
@@ -41,7 +42,7 @@ test('only CP-SAT runtimes ship, the server excludes browser solvers, and header
   assert.match(await readFile('dist/solver/lib/LICENSE-Apache-2.0.txt','utf8'),/Apache License/);
   assert.match(await readFile('dist/solver/lib/NOTICE.txt','utf8'),/or-tools-wasm 1\.0\.0/);
   assert.match(await readFile('dist/solver.html','utf8'),/href="solver\/style\.css"><link rel="stylesheet" href="solver\/settings\.css"/);
-  for(const file of ['solver/settings.css','course-allocation/shared/timetable-rules.js','course-allocation/shared/timetable-diagnosis.js','course-allocation/shared/timetable-cause-finder.js']){
+  for(const file of ['solver/settings.css','solver/xlsx.js','course-allocation/shared/zip.js','course-allocation/shared/xml.js','course-allocation/shared/timetable-rules.js','course-allocation/shared/timetable-diagnosis.js','course-allocation/shared/timetable-cause-finder.js']){
     assert((await readFile('dist/'+file)).length>0,file);
   }
   const headers=await readFile('dist/_headers','utf8');
@@ -60,6 +61,51 @@ test('Excel retains real-time fourth periods, negative scores, summary text and 
   assert.equal(summary.get('강사 출근일수'),'{"가상\'강사": 2}');assert.equal(summary.get('단계 1'),'{"stage": "1", "status": "OPTIMAL"}');
 });
 
+
+const scope={};
+runInNewContext(await readFile('assets/xlsx.full.min.js','utf8'),scope);
+const {XLSX}=scope;
+
+test('styled workbook preserves raw values and distinguishes free and unavailable periods',()=>{
+  const teacher='=가상 & 교사',model={teachers:[teacher,'다른교사']};
+  const result={options:{calendar:[[0,2],[1,2]],pairAllowList:[],gangsaDayCount:{}},status:'SUCCESS',
+    BAN_PLACE:[{t:teacher,cls:'1',sub:'<반수업>',g:'1',d:0,p:2}],
+    SEC_PLACE:[{t:teacher,g:'2',block:'A',div:'A1',sub:'선택',d:1,p:2}]};
+  const bytes=makeWorkbook(model,result),xml=new TextDecoder().decode(bytes);
+  const wb=XLSX.read(bytes,{type:'array',cellStyles:true,cellNF:true});
+  const expected=workbookData(model,result);
+  assert.deepEqual([...wb.SheetNames],expected.map(sheet=>sheet.name));
+  for(const {name,rows} of expected){
+    const sheet=wb.Sheets[name];
+    rows.forEach((row,i)=>row.forEach((value,j)=>{
+      assert.equal(sheet[XLSX.utils.encode_cell({r:i,c:j})]?.v??'',value);
+    }));
+    assert.equal(sheet[name==='교사별 시간표'?'A2':name==='이동수업 배치표'?'A3':'A1'].s.fgColor.rgb,'D9D9D9');
+  }
+  const sheet=wb.Sheets['교사별 시간표'];
+  assert.equal(sheet.A1.f,undefined);
+  assert.match(sheet.A1.z,/주 2시간/);
+  assert.match(sheet.A12.z,/주 0시간/);
+  assert.equal(sheet.B3.s.fgColor.rgb,'F2F2F2');
+  assert.equal(sheet.B15.s.patternType,'none');
+  assert.match(xml,/<b\/>/);
+  assert.match(xml,/<left style="thin"/);
+  assert.match(xml,/wrapText="1"/);
+  assert.match(xml,/orientation="landscape" fitToWidth="1"/);
+});
+
+test('Excel preserves 32,767 characters and rejects 32,768 before download',()=>{
+  const model={teachers:['가상교사']},options={pairAllowList:[],gangsaDayCount:{},note:''};
+  const result={options,status:'SUCCESS'};
+  const optionText=()=>workbookData(model,result)[3].rows.at(-1)[1];
+  options.note='&'.repeat(32767-optionText().length);
+  const sheet=XLSX.read(makeWorkbook(model,result),{type:'array'}).Sheets['검증 요약'];
+  assert.equal(sheet.B10.v.length,32767);
+  assert.equal(sheet.B10.v,optionText());
+  options.note+='가';
+  assert.throws(()=>makeWorkbook(model,result),/검증 요약.*B10.*32,767자/);
+  assert.throws(()=>makeWorkbook({teachers:['가'.repeat(32768)]},result),/교사별 시간표.*A1.*32,767자/);
+});
 
 test('Excel displays configured cells and records changed calendar and options',()=>{
   const result={

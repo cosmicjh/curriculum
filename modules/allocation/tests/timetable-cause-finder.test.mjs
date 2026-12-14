@@ -86,7 +86,7 @@ for(const rule of ['gangsaDayCount','dailyMax']){
   test(`diagnosed teacher day hours and ${rule} are reported as a combination`,async()=>{
     const [teacher,filler]=teachers;
     const calendar=[[0,2],[0,3],[1,2],[1,3]];
-    const instructor=rule==='gangsaDayCount',hours=instructor?2:1;
+    const instructor=rule==='gangsaDayCount',hours=2;
     const teacherTotal={[teacher]:hours,[filler]:calendar.length-hours};
     const input={...model,teachers:[teacher,filler],gangsa:instructor?[teacher,filler]:[filler],teacherTotal,
       bans:Object.entries(teacherTotal).map(([teacher,hours])=>({...model.bans[0],teacher,hours,art:false}))};
@@ -240,6 +240,22 @@ test('expands availability to preserve exemptions and excludes individual instru
   assert.deepEqual(report.causes.map(({rule,groups})=>[rule,groups]),[
     ['teacherAvailability',[[teachers[0]]]],['gangsaDayCount',[[teachers[3]]]]
   ]);
+});
+
+test('full availability still requires lessons until the rule or individual teacher is relaxed',async()=>{
+  const [first,second]=teachers,calendar=[[0,2],[1,2]];
+  const original=options(['teacherAvailability'],{calendar,teacherAvailability:{[first]:calendar,[second]:calendar}});
+  let retained=false;
+  const report=await findTimetableCauses(model,original,{
+    solve:(_,probe,{searchOnly})=>{
+      assert.ok(!Object.hasOwn(probe,'availabilityExempt'));
+      const exempt=searchOnly.availabilityExempt??[];
+      if(exempt.includes(first)&&!exempt.includes(second))retained=true;
+      return status(!exempt.includes(first));
+    }
+  });
+  assert.ok(retained);
+  assert.deepEqual(report.causes.map(c=>c.groups),[[[first]]]);
 });
 
 test('relaxes exact day hours even when availability already includes every cell',async()=>{

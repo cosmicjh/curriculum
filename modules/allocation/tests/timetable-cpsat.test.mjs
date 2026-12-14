@@ -58,6 +58,31 @@ for(const name of (await readdir(root,{withFileTypes:true})).filter(entry=>entry
     for(const c of cases)assert.deepEqual(checkTimetable(v.model,c.result,v.options),c.expected);
   });
 }
+test('checked days require actual lessons and only search may relax the guarantee',async()=>{
+  const dir=new URL('availability-days/',root),input=await json(new URL('input.json',dir));
+  const {model,options}=validateModel(input.model,input.options),teacher='가상교사';
+  const [{result}]=await json(new URL('checker.json',dir));
+  assert.ok(checkTimetable(model,result,options).ok);
+  const home=result.BAN_PLACE.find(r=>r.t===teacher);
+  for(const r of [...result.SEC_PLACE,...result.blockSlots])Object.assign(r,{d:home.d,p:5-home.p});
+  assert.deepEqual(checkTimetable(model,result,options).errors,['배치 가능 요일 수업 없음']);
+  const off={rules:{teacherAvailability:false,dailyMin:false,firstLastDays:false}};
+  const instructors={gangsa:model.teachers};
+  const zero={teacherDayHours:{[teacher]:[0,null,null,null,null]}};
+  const single={...input.model,bans:[]};
+  assert.deepEqual(validateModel(model,{...options,...zero}).errors,['가상교사 월요일: 체크한 요일의 수업 시간은 0으로 지정할 수 없습니다.']);
+  assert.deepEqual(validateModel(single,options).errors,['가상교사: 체크한 요일 수가 주 시수를 초과합니다.']);
+  for(const override of [off,instructors]){
+    const relaxed={...options,...override};
+    assert.deepEqual(validateModel(single,{...relaxed,...zero}).errors,[]);
+    assert.ok(checkTimetable(model,{...result,scores:override.gangsa?{}:result.scores},relaxed).ok);
+  }
+  const searchOnly={availabilityExempt:[teacher]};
+  const probe=await solveTimetable(single,options,api,{limits:[5,0,0],workers:1,searchOnly});
+  assert.equal(probe.status,'SUCCESS');
+  assert.ok(!Object.hasOwn(probe.options,'availabilityExempt')&&!Object.hasOwn(probe.options,'searchOnly'));
+});
+
 test('teacher day-hours share Python input errors and checker violations',async()=>{
   const dir=new URL('teacher-day-hours/',root),input=await json(new URL('input.json',dir));
   const {model,options}=validateModel(input.model,input.options);

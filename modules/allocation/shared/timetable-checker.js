@@ -81,6 +81,7 @@ export function checkTimetable(model,result,options=result.options??model.option
     }
     if(gangsa.has(t)){require(new Set([...actual].map(k=>JSON.parse(k)[0])).size<=(options.gangsaDayCount?.[t]??5),'강사 출근일수 상한');continue;}
     const restricted=Object.hasOwn(availability,t);
+    if(restricted)require(availability[t].every(([d,p])=>!valid(d,p)||daily[d]>0),'배치 가능 요일 수업 없음');
     const candidates=new Set([...model.blocks,...model.bans].filter(r=>r.teacher===t).flatMap(r=>CELLS.map(([d,p])=>key(d,RT[r.grade][p]))));
     const endpointCounts=endpoints.map(([,days,rt,[min,max]])=>{
       const n=days.filter(d=>has(d,rt)).length;

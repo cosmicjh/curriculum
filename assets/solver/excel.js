@@ -1,4 +1,5 @@
 import {DAYS,RT,calendarDays,realPeriods} from '../course-allocation/shared/timetable-rules.js';
+import {writeXlsx} from './xlsx.js';
 
 const labels=['1교시','2교시','3교시','4교시(1·2학년)','4교시(3학년)','5교시','6교시','7교시'];
 
@@ -40,13 +41,6 @@ export function workbookData(model,result){
   ];
 }
 
-export function makeWorkbook(XLSX,model,result){
-  const wb=XLSX.utils.book_new();
-  for(const data of workbookData(model,result)){
-    const sheet=XLSX.utils.aoa_to_sheet(data.rows);
-    sheet['!cols']=data.widths.map(wch=>({wch}));
-    if(data.name==='이동수업 배치표')sheet['!merges']=[{s:{r:0,c:0},e:{r:0,c:5}}];
-    XLSX.utils.book_append_sheet(wb,sheet,data.name);
-  }
-  return wb;
+export function makeWorkbook(model,result){
+  return writeXlsx(workbookData(model,result),calendarDays(result.options?.calendar).map(realPeriods));
 }

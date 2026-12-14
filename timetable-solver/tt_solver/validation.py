@@ -254,6 +254,16 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
                             errors.append(f'{t}: 지정한 요일별 수업 시간 합이 주 시수를 초과합니다.')
                         elif total != totals[t] and all(ns[d] is not None for d in active_days):
                             errors.append(f'{t}: 수업 칸이 있는 모든 요일의 지정 시간 합이 주 시수와 다릅니다.')
+        if not errors and rules.get('teacherAvailability', True):
+            for t,cells in available.items():
+                if t in m['gangsa']:
+                    continue
+                days = {d for d,p in cells}
+                if len(days) > totals[t]:
+                    errors.append(f'{t}: 체크한 요일 수가 주 시수를 초과합니다.')
+                for d,n in enumerate(options.get('teacherDayHours', {}).get(t, ())):
+                    if n == 0 and d in days:
+                        errors.append(f'{t} {DAYS[d]}요일: 체크한 요일의 수업 시간은 0으로 지정할 수 없습니다.')
         if not errors and rules.get('dailyMin', True) and rules.get('dailyMax', True):
             restricted = available if rules.get('teacherAvailability', True) else {}
             if any(teacher not in m['gangsa'] and teacher not in restricted for teacher in totals):
