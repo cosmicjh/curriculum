@@ -18,7 +18,7 @@ export const REQUIRED_RULES=[
 
 export const POLICY_RULES=[
   {id:'leadFridayFirst',category:'roles',name:'부장 제외 칸',description:'선택한 칸에서 부장 반수업을 제외합니다.',default:true},
-  {id:'teacherAvailability',category:'roles',name:'교사별 배치 가능 칸',description:'지정한 교사의 반수업과 이동수업에 적용합니다.',default:true},
+  {id:'teacherAvailability',category:'roles',name:'교사별 배치 가능 칸',description:'지정한 교사의 반수업과 이동수업에 적용합니다. 강사가 아닌 교사는 체크한 요일마다 1시간 이상 배치됩니다.',default:true},
   {id:'firstLastDays',category:'work',name:'1·7교시 일수',description:'해당 교시가 있는 요일을 기준으로 셉니다.',default:true},
   {id:'dailyMin',category:'work',name:'하루 최소 시수',description:'수업이 있는 요일마다 적용합니다.',default:true},
   {id:'dailyMax',category:'work',name:'하루 최대 시수',description:'요일마다 상한을 지정합니다.',default:true},

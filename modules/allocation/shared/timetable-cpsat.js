@@ -86,7 +86,7 @@ export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
   const normal=new Map(),art=new Map();
   for(const [i,bu] of banUnit)group(bu.art&&rules.artSplit!==false?art:normal,key(bu.g,bu.cls,bu.sub,bu.t),i);
   if(rules.subjectOncePerDay!==false)for(const [[g,cls,sub,t],idxs] of entries(normal)){
-    if(m.gangsa.includes(t)||searchOnly?.splitExempt.includes(sub))continue;
+    if(m.gangsa.includes(t)||searchOnly?.splitExempt?.includes(sub))continue;
     for(let d=0;d<5;d++){
       const dv=idxs.flatMap(i=>banUnit.get(i).units.flatMap(u=>PBD[d].map(p=>[p,get(u.cells,d,p)])));
       const allow=options.pairAllowList?.includes(sub);le(sum(dv.map(x=>x[1])),allow?2:1);
@@ -128,6 +128,12 @@ export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
   for(const t of m.teachers){
     if(m.gangsa.includes(t))continue;
     const restricted=Object.hasOwn(availability,t);
+    if(restricted&&!searchOnly?.availabilityExempt?.includes(t)){
+      for(let d=0;d<5;d++)if(availability[t].some(([day])=>day===d)){
+        const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);
+        cm.add(E.from(sum(daily)).ge(1));
+      }
+    }
     if(!restricted&&rules.firstLastDays!==false)for(const [tag,ds,rt,[min,max]] of firstLastPeriods(PBD,options.firstLastDays??FIRST_LAST)){
       const free=[];for(const d of ds){const has=get(occ,t,d,rt),f=cm.newBoolVar(`${tag}_${t}_${d}`);eq(has?sum([f,has]):f,1);free.push(f);}
       cm.add(E.from(sum(free)).ge(ds.length-max));le(sum(free),ds.length-min);
@@ -224,7 +230,7 @@ export function buildStage(m,options,api,{stage='1',bestPlaced, bestMax, hint=ne
 }
 
 export const DEFAULT_OPTIONS={startLimit:0,weights:{over4:1,run3:1,lunch:1,firstlast:1},pairAllowList:[],gangsaDayCount:{},blockTimeBan:{},dependents:[{subject:'스포츠과학',follows:['음악감상과비평(2학년)','미술감상과비평(2학년)']},{subject:'공강(3학년)',follows:['운동과건강(3학년)']}]};
-export function validateModel(model,overrides={},limits=[1800,600,120],{draft=false}={}){
+export function validateModel(model,overrides={},limits=[1800,600,120],{draft=false,searchOnly}={}){
   const errors=[],object=v=>!!v&&typeof v==='object'&&!Array.isArray(v),integer=Number.isInteger,range=(v,a,b)=>integer(v)&&v>=a&&v<=b;
   if(!object(model))return {model:null,options:null,errors:['모델은 JSON 객체여야 합니다.']};
   const m=structuredClone(model);
@@ -332,6 +338,16 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
         }
       }
     }
+    if(!errors.length&&!draft&&options.rules?.teacherAvailability!==false){
+      for(const [t,cells] of Object.entries(available)){
+        if(m.gangsa.includes(t)||searchOnly?.availabilityExempt?.includes(t))continue;
+        const days=new Set(cells.map(([d])=>d));
+        if(days.size>(totals.get(t)??0))errors.push(`${t}: 체크한 요일 수가 주 시수를 초과합니다.`);
+        for(const [d,day] of DAYS.entries()){
+          if(days.has(d)&&options.teacherDayHours?.[t]?.[d]===0)errors.push(`${t} ${day}요일: 체크한 요일의 수업 시간은 0으로 지정할 수 없습니다.`);
+        }
+      }
+    }
     if(!errors.length&&!draft&&options.rules?.dailyMin!==false&&options.rules?.dailyMax!==false){
       const restricted=options.rules?.teacherAvailability===false?{}:available;
       const hasApplicableTeacher=[...totals.keys()].some(t=>!m.gangsa.includes(t)&&!Object.hasOwn(restricted,t));
@@ -357,7 +373,7 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
 const statusName=s=>typeof s==='number'?['UNKNOWN','MODEL_INVALID','FEASIBLE','INFEASIBLE','OPTIMAL'][s]??'UNKNOWN':s??'UNKNOWN';
 const sortedJSON=v=>Array.isArray(v)?v.map(sortedJSON):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sortedJSON(v[k])])):v;
 export async function solveTimetable(model,overrides={},api,{limits=[1800,600,120],warmStart,signal,onProgress,workers,executor='direct',searchOnly}={}){
-  const checked=validateModel(model,overrides,limits),m=checked.model,options=checked.options;
+  const checked=validateModel(model,overrides,limits,{searchOnly}),m=checked.model,options=checked.options;
   try{if(warmStart!==undefined&&warmStart!==null)validateWarmStart(warmStart);}catch(e){checked.errors.push(e.message);}
   const digest=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(sortedJSON(model))));
   let resultOptions=options??overrides;
@@ -380,7 +396,7 @@ export async function solveTimetable(model,overrides={},api,{limits=[1800,600,12
     if(signal?.aborted){result.status='CANCELLED';return result;}
     if(warmStart)initial.reason='previous_result';
     else if(options.startLimit>0){
-      const b=buildStage(m,options,api,{stage:'0'}),out=await run(b,'0',options.startLimit);Object.assign(initial,out.stage);progress('stage-end','0');
+      const b=buildStage(m,options,api,{stage:'0',searchOnly}),out=await run(b,'0',options.startLimit);Object.assign(initial,out.stage);progress('stage-end','0');
       if(out.valid)hint=captureHint(b,out.r.solution);result.warmStart={source:'relaxed_daily_min',hintedVariables:hint.size};
     }else initial.reason='zero_limit';
     for(const [i,name] of ['1','2','2.5'].entries()){

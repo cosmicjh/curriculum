@@ -113,17 +113,24 @@
   padding-inline: 0;
 }
 
-.solver-shell .teacher-day-hours {
-  min-width: 0;
-  max-width: 480px;
+.solver-shell [data-teacher-row] thead th {
+  white-space: normal;
 }
 
-.teacher-day-hours .setting-numbers {
-  margin-top: 0;
+.solver-shell [data-teacher-row] th:first-child {
+  width: 36px;
+}
+
+.solver-shell .ban-grid [data-day-hours] {
+  padding-inline: 0;
+  text-align: center;
+  font-weight: 400;
 }
 
 @media (max-width: 640px) {
-  .solver-shell .teacher-day-hours select {
+  .solver-shell .ban-grid [data-day-hours] {
+    appearance: none;
+    font-size: 11px;
     min-height: 44px;
   }
 }

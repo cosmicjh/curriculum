@@ -139,6 +139,8 @@ def check(model, result, options):
             require(len({d for d,rt in actual}) <= limit, '강사 출근일수 상한')
             continue
         restricted = t in available
+        if restricted:
+            require(all(daily[d] > 0 for d,p in calendar if (d,p) in available[t]), '배치 가능 요일 수업 없음')
         candidates = {(d,RT[r['grade']][p]) for r in model['blocks']+model['bans'] if r['teacher'] == t for d,p in calendar}
         endpoint_score = 0
         for _,days,rt,(minimum,maximum) in endpoints:

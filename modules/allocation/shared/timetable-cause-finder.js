@@ -30,7 +30,7 @@ function ruleItems(rule,model,options,splitExempt,blockBanRows){
     case 'careerFridayFirst': return options.fixedPlacements.map(({grade,subject,cells},id)=>({id,label:grade+'학년 '+subject+' · '+cellsLabel(cells)}));
     case 'dependents': return options.dependents.map(({subject,follows},id)=>({id,label:subject+' ← '+follows.join(', ')}));
     case 'blockTimeBan': return blockBanRows.map(({block,cells},id)=>({id,label:block+' · '+cellsLabel(cells)}));
-    case 'teacherAvailability': return identified(Object.keys(options.teacherAvailability).filter(t=>options.teacherAvailability[t].length<options.calendar.length||Object.hasOwn(options.teacherDayHours,t)));
+    case 'teacherAvailability': return identified(Object.keys(options.teacherAvailability).filter(t=>!options.gangsa.includes(t)||options.teacherAvailability[t].length<options.calendar.length||Object.hasOwn(options.teacherDayHours,t)));
     case 'gangsaDayCount': return identified(Object.keys(options.gangsaDayCount));
   }
 }
@@ -65,7 +65,7 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   const report=(kind,causes=[])=>({kind,causes,checks,unknown,timeouts});
   const describe=({id,name})=>({rule:id,name});
 
-  async function check(rules,target,relaxed={}){
+  async function check(rules,target,relaxed={},excludedTeachers=[]){
     signal?.throwIfAborted();
     checks++;
     onProgress?.({check:checks,target});
@@ -79,7 +79,10 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
       gangsaDayCount:has('gangsaDayCount')?settings.gangsaDayCount:{},
       ...relaxed
     };
-    const status=await solve(model,probe,{signal,searchOnly:{splitExempt}});
+    const availabilityExempt=has('teacherAvailability')?excludedTeachers:Object.keys(availability);
+    const searchOnly={splitExempt};
+    if(availabilityExempt.length)searchOnly.availabilityExempt=availabilityExempt;
+    const status=await solve(model,probe,{signal,searchOnly});
     signal?.throwIfAborted();
     if(status==='INFEASIBLE')return 'infeasible';
     if(status==='OPTIMAL'||status==='FEASIBLE')return 'feasible';
@@ -115,7 +118,7 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   for(const {rule,items,seeds} of alone){
     const groups=seeds.map(({label})=>[label]);
     const excluded=new Set(seeds.map(({id})=>id));
-    const probe=(skip,target)=>check([rule],rule.name+' · '+target,relaxItems(rule.id,itemSettings,[...skip],blockRows));
+    const probe=(skip,target)=>check([rule],rule.name+' · '+target,relaxItems(rule.id,itemSettings,[...skip],blockRows),[...skip]);
     const checkRemaining=()=>probe(excluded,'나머지 항목');
     let remainingStatus=seeds.length?await checkRemaining():'infeasible';
     for(let round=1;remainingStatus==='infeasible';round++){

@@ -103,6 +103,16 @@ def cases():
         'teacherDayHours':{'가상강사':[0,2,None,0,None]},
     }
 
+    m = copy.deepcopy(base)
+    m['teachers'].append('가상교사')
+    m['blocks'] = [dict(m['blocks'][0], teacher='가상교사', blockLen=1, hours=1)]
+    m['bans'] = [dict(grade='1', cls='1', subject='반수업', teacher=t, hours=n)
+                 for t,n in zip(m['teachers'], (6,1))]
+    available = [[0,2], [0,3], [1,2], [1,3]]
+    yield 'availability-days', m, {
+        'calendar':[*available, [2,2], [3,2], [4,2]], 'teacherAvailability':{'가상교사':available},
+    }
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors

@@ -121,6 +121,28 @@ class EngineTests(unittest.TestCase):
         self.assertIn('수업 시간 범위',check(m,bad,o)['errors'])
         self.assertTrue(check(m,valid,o)['ok'])
 
+    def test_checked_days_require_actual_lessons(self):
+        folder = Path('modules/allocation/tests/fixtures/timetable-cpsat/availability-days')
+        source = read_json(folder/'input.json')
+        model, options = self.normalized(source['model'], source['options'])
+        result = read_json(folder/'checker.json')[0]['result']
+        self.assertTrue(check(model,result,options)['ok'])
+        home = next(r for r in result['BAN_PLACE'] if r['t'] == '가상교사')
+        for row in result['SEC_PLACE'] + result['blockSlots']:
+            row.update(d=home['d'],p=5-home['p'])
+        self.assertEqual(check(model,result,options)['errors'], ['배치 가능 요일 수업 없음'])
+        zero = {'가상교사':[0,None,None,None,None]}
+        single = dict(source['model'],bans=[])
+        self.assertEqual(validate(model,dict(options,teacherDayHours=zero))[2],
+                         ['가상교사 월요일: 체크한 요일의 수업 시간은 0으로 지정할 수 없습니다.'])
+        self.assertEqual(validate(single,options)[2], ['가상교사: 체크한 요일 수가 주 시수를 초과합니다.'])
+        off = dict(options,rules={'teacherAvailability':False,'dailyMin':False,'firstLastDays':False})
+        instructors = dict(options,gangsa=model['teachers'])
+        self.assertTrue(check(model,result,off)['ok'])
+        self.assertTrue(check(model,dict(result,scores={}),instructors)['ok'])
+        for relaxed in (off,instructors):
+            self.normalized(single,dict(relaxed,teacherDayHours=zero))
+
     def test_teacher_day_hours_validation_and_result(self):
         folder = Path('modules/allocation/tests/fixtures/timetable-cpsat/teacher-day-hours')
         source = read_json(folder/'input.json')
