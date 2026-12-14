@@ -28,7 +28,7 @@ function styles(hours){
   </styleSheet>`;
 }
 
-function worksheet({rows,widths},index,real,hours){
+function worksheet({name,rows,widths},index,real,hours){
   const teacher=index===0,merges=index===1?['A1:F1']:[];
   // SheetJS uses six pixels per character and five pixels of padding.
   const cols=widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${Math.round((w+5/6)*256)/256}" customWidth="1"/>`);
@@ -44,9 +44,13 @@ function worksheet({rows,widths},index,real,hours){
       style=4+hours.indexOf(total);
     }else if(i===header)style=1;
     const cells=row.map((value,j)=>{
+      const address=`${String.fromCharCode(65+j)}${i+1}`;
+      if(typeof value==='string'&&value.length>32767){
+        throw new Error(`‘${name}’ 시트의 ${address} 셀이 32,767자를 초과해 엑셀을 내려받을 수 없습니다. 전체 결과는 result.json으로 내려받으세요.`);
+      }
       const outside=teacher&&!style&&j>0&&!real[j-1].includes(i-header);
       const s=style||(outside?3:teacher?2:0);
-      const attrs=`r="${String.fromCharCode(65+j)}${i+1}" s="${s}"`;
+      const attrs=`r="${address}" s="${s}"`;
       return typeof value==='number'?`<c ${attrs}><v>${value}</v></c>`:
         `<c ${attrs} t="inlineStr"><is><t xml:space="preserve">${escape(value)}</t></is></c>`;
     });

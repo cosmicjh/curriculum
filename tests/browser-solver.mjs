@@ -367,6 +367,7 @@ try{
     assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
     const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
     assert.equal(followUp.test(advice),enabled);
+    assert.match(advice,/이미 체크한 요일 안에서 칸을 늘리거나, 필요 없는 요일은 전체 해제하세요\./);
     assert.match(advice,/요일별 수업 시간 지정값을 조정하거나 해제하세요\./);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }

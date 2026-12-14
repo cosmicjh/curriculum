@@ -62,10 +62,12 @@ test('Excel retains real-time fourth periods, negative scores, summary text and 
 });
 
 
-test('styled workbook preserves raw values and distinguishes free and unavailable periods',async()=>{
-  const scope={};
-  runInNewContext(await readFile('assets/xlsx.full.min.js','utf8'),scope);
-  const {XLSX}=scope,teacher='=가상 & 교사',model={teachers:[teacher,'다른교사']};
+const scope={};
+runInNewContext(await readFile('assets/xlsx.full.min.js','utf8'),scope);
+const {XLSX}=scope;
+
+test('styled workbook preserves raw values and distinguishes free and unavailable periods',()=>{
+  const teacher='=가상 & 교사',model={teachers:[teacher,'다른교사']};
   const result={options:{calendar:[[0,2],[1,2]],pairAllowList:[],gangsaDayCount:{}},status:'SUCCESS',
     BAN_PLACE:[{t:teacher,cls:'1',sub:'<반수업>',g:'1',d:0,p:2}],
     SEC_PLACE:[{t:teacher,g:'2',block:'A',div:'A1',sub:'선택',d:1,p:2}]};
@@ -90,6 +92,19 @@ test('styled workbook preserves raw values and distinguishes free and unavailabl
   assert.match(xml,/<left style="thin"/);
   assert.match(xml,/wrapText="1"/);
   assert.match(xml,/orientation="landscape" fitToWidth="1"/);
+});
+
+test('Excel preserves 32,767 characters and rejects 32,768 before download',()=>{
+  const model={teachers:['가상교사']},options={pairAllowList:[],gangsaDayCount:{},note:''};
+  const result={options,status:'SUCCESS'};
+  const optionText=()=>workbookData(model,result)[3].rows.at(-1)[1];
+  options.note='&'.repeat(32767-optionText().length);
+  const sheet=XLSX.read(makeWorkbook(model,result),{type:'array'}).Sheets['검증 요약'];
+  assert.equal(sheet.B10.v.length,32767);
+  assert.equal(sheet.B10.v,optionText());
+  options.note+='가';
+  assert.throws(()=>makeWorkbook(model,result),/검증 요약.*B10.*32,767자/);
+  assert.throws(()=>makeWorkbook({teachers:['가'.repeat(32768)]},result),/교사별 시간표.*A1.*32,767자/);
 });
 
 test('Excel displays configured cells and records changed calendar and options',()=>{
