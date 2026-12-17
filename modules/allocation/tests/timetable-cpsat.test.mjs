@@ -241,7 +241,7 @@ test('availability exempts that teacher from daily minimum and first/last limits
   assert.equal(result.status,'SUCCESS');
   assert.equal(result.adoptedStage,'2.5');
   assert.deepEqual(result.BAN_PLACE.filter(r=>r.t===teacher).map(r=>[r.d,r.p]).sort(),[[1,1],[1,7]]);
-  assert.deepEqual(result.checker,{ok:true,status:'검증 통과',errors:[],scores:{[teacher]:-11}});
+  assert.deepEqual(result.checker,{ok:true,status:'검증 통과',errors:[],scores:{[teacher]:-14}});
   const [lo,hi]=scoreBounds(options.weights,2,options);
   assert.ok(lo<=result.scores[teacher]&&result.scores[teacher]<=hi);
   assert.deepEqual(checkTimetable(model,result,{...options,rules:{dailyMin:false,firstLastDays:false}}),result.checker);
@@ -421,6 +421,23 @@ test('WASM solve, warm start, skipped stage zero, progress and cancellation',asy
   const abort=new AbortController();abort.abort();assert.equal((await solveTimetable(input.model,{},api,{signal:abort.signal})).status,'CANCELLED');
   const live=new AbortController();const cancelled=await solveTimetable(input.model,{},api,{signal:live.signal,workers:1,limits:[10,0,0],onProgress:e=>{if(e.type==='stage-start')live.abort();}});assert.equal(cancelled.status,'CANCELLED');
 });
+test('daily load counts days with at least five actual lessons, including moving lessons',async()=>{
+  const teacher='가상교사';
+  for(const [days,hours,over4,expected] of [[1,4,1,0],[1,5,1,1],[2,6,3,6],[3,5,1,4],[4,5,1,8],[5,5,1,16],[5,5,0,0],[5,5,-2,-32]]){
+    const calendar=Array.from({length:days},(_,d)=>[1,2,3,5,6,7].slice(0,hours).map(p=>[d,p])).flat();
+    const raw={...params.model,teachers:[teacher],buja:[],gangsa:[],classes:{1:1},
+      blocks:[{grade:'1',teacher,subject:'이동',block:'1A',div:'1A1',blockLen:1,hours:1}],
+      bans:[{grade:'1',teacher,subject:'반수업',cls:'1',hours:calendar.length-1}]};
+    const weights={over4,firstlast:0,lunch:0,run3:0};
+    const options={calendar,weights,rules:{firstLastDays:false,dailyMax:false,subjectOncePerDay:false}};
+    const result=await solveTimetable(raw,options,api,{limits:[5,5,5],workers:1});
+    assert.equal(result.adoptedStage,'2.5');
+    assert.deepEqual(result.scores,{[teacher]:expected});
+    assert.deepEqual(result.checker,{ok:true,status:'검증 통과',errors:[],scores:result.scores});
+    const [lo,hi]=scoreBounds(weights,calendar.length,options);
+    assert.ok(lo<=expected&&expected<=hi);
+  }
+});
 test('regular-teacher WASM scores and relaxed stage',async()=>{
   const input=await json(new URL('normal-pair/input.json',root)),prior=(await json(new URL('normal-pair/checker.json',root)))[0].result;
   const r=await solveTimetable(input.model,input.options,api,{limits:[10,5,1],warmStart:prior,workers:1});assert.equal(r.status,'SUCCESS');assert.equal(r.checker.ok,true);assert.ok(Object.keys(r.scores).length);
@@ -436,7 +453,7 @@ test('status distinctions and strict solution preservation',async()=>{
     const result=await solveTimetable(model,{},fake,{limits:[5,1,1],workers:1});assert.equal(result.status,'SUCCESS');assert.equal(result.adoptedStage,'1');assert.equal(result.stages[2].status,['UNKNOWN','MODEL_INVALID',null,'INFEASIBLE'][status]);
   }
   const fake={...api,CpSat:{...api.CpSat,solveProto:async()=>({response:{status:1}})}};assert.equal((await solveTimetable(model,{},fake,{limits:[5,0,0]})).status,'MODEL_INVALID');
-  assert.deepEqual(scoreBounds({over4:-2,lunch:3,run3:2,firstlast:4},12),[-164,164]);
+  assert.deepEqual(scoreBounds({over4:-2,lunch:3,run3:2,firstlast:4},12),[-128,128]);
 });
 test('input boundary rejects malformed IDs, roles, options and zero-class placements',async()=>{
   const {model}=await json(new URL('small/input.json',root));

@@ -95,7 +95,7 @@ export function checkTimetable(model,result,options=result.options??model.option
     }
     let lunches=0,runs=0;for(let d=0;d<5;d++){if((has(d,4)&&has(d,6))||(has(d,3)&&has(d,5)))lunches++;runs+=runs3.filter(ch=>ch.every(rt=>has(d,rt))).length;}
     const w=k=>options.weights?.[k]??1,step=n=>n===0?0:2**(Math.min(n,5)-1);
-    let value=w('over4')*(daily.reduce((a,b)=>a+b,0)-maxima.reduce((a,b)=>a+b,0));
+    let value=w('over4')*step(daily.filter(n=>n>=5).length);
     value+=w('firstlast')*(endpointCounts[0]+endpointCounts[1]);
     value+=w('lunch')*step(lunches)+w('run3')*step(runs);Object.defineProperty(scores,t,{value,enumerable:true,configurable:true});
   }

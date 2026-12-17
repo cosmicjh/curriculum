@@ -59,7 +59,10 @@ try{
   await required.click();
   assert(await panels.getByText('2+1 결합 분반 시간 분리',{exact:true}).isVisible());
   await required.click();
-  assert.match(await page.locator('#summary-weights').innerText(),/일별 시수 약함 \(1\)/);
+  assert.match(await page.locator('#summary-weights').innerText(),/하루 5시간 이상 약함 \(1\)/);
+  await page.locator('#summary-weights').click();
+  assert.equal(await page.locator('#over4-help').innerText(),'5시간 이상인 날 수 1·2·3·4·5일에 1·2·4·8·16점입니다.');
+  await page.locator('#summary-weights').click();
   await roles.focus();await page.keyboard.press('Enter');await page.locator('#buja-search').fill('가상');
   await page.locator('input[name="buja"]').check();
   assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
