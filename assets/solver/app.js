@@ -49,7 +49,7 @@ let model=null,result=null,saved=null,warm=null,worker=null,wake=null,loading=fa
 let causeInput=null,findingCause=false,loggingOut=false;
 let summaryModel=null,exportIssues={errors:[],warnings:[]},issueCounts={errors:0,warnings:0};
 const drafts=new Map();
-let settingsBaseline='',settingsRevision=0,serverStatus='';
+let settingsBaseline='',settingsRevision=0,serverStatus='',settingsError='';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function buildSettingsPanels(){
   for(const {id,name} of RULE_CATEGORIES){
@@ -246,12 +246,13 @@ function sharedSettings({options,limits}=readRunSettings(document)){
   return {options,limits};
 }
 const hasChanges=value=>JSON.stringify(sharedSettings(value))!==settingsBaseline;
-function settingsStatus(value){
+function settingsStatus(value,error=settingsError){
   const changed=hasChanges(value);
-  $('server-status').textContent=changed?'저장 안 된 변경 있음':serverStatus;
+  $('server-status').textContent=[changed?'저장 안 된 변경 있음':'',error].filter(Boolean).join(' · ')||serverStatus;
   return changed;
 }
 function rememberServer(record){
+  settingsError='';
   settingsRevision=record?.revision??0;
   settingsBaseline=JSON.stringify(sharedSettings());
   serverStatus=record?'서버 저장 '+new Date(record.savedAt).toLocaleString('sv-SE').slice(5,16):'서버에 저장된 설정 없음';
@@ -297,6 +298,7 @@ async function syncSettings(save){
       }
       const latest=await TTApi.request('solverSettings',{term});
       if(id!==loadId)return;
+      if(loggingOut){settingsStatus(settings);return;}
       if(!latest)throw Error('서버에 저장된 설정 없음');
       if(save){
         const choice=await conflictChoice();
@@ -311,7 +313,13 @@ async function syncSettings(save){
     }
     synced=true;
   }catch(error){
-    if(id===loadId)$('server-status').textContent=(hasChanges()?'저장 안 된 변경 있음 · ':'')+error.message;
+    if(id!==loadId)return;
+    if(error.code==='AUTH_REQUIRED'){
+      loading=false;persist();
+      showLogin('관리자 로그인이 필요합니다.');
+      return;
+    }
+    settingsStatus(undefined,error.message);
   }finally{
     if(id===loadId){loading=false;if(synced)persist();update();}
   }
@@ -361,14 +369,13 @@ function restoreDraft(hasServerSettings){
     if(!checked.errors.length){
       apply(checked.options);
       limits.forEach((n,i)=>$('limit'+(i+1)).value=n);
-      // A draft edited before a different admin saved must still trigger a conflict.
-      if(hasServerSettings&&Number.isSafeInteger(draft.revision)&&hasChanges())settingsRevision=draft.revision;
       $('draft-status').textContent='보관한 설정을 복원했습니다.';
       if(startLimit!==draft.options.startLimit||workers!==draft.workers||limits.some((n,i)=>n!==draft.limits?.[i])){
         $('draft-status').textContent+=' 잘못된 고급 입력은 기본값으로 바꿨습니다.';
       }
     }else $('draft-status').textContent='이전 초안이 현재 배당과 달라 복원하지 못했습니다.';
     restorePendingRows(draft.pending);
+    if(!checked.errors.length)return draft;
   }
 }
 function warmSummary(){
@@ -418,10 +425,17 @@ async function load(){
       if(id!==loadId)return;
       if(error.code==='AUTH_REQUIRED')throw error;
       apply(defaults);
-      rememberServer(record);
-      serverStatus=error.message;
+      settingsRevision=record?.revision??0;
+      settingsError=error.message;
     }
-    restoreDraft(!!record);presetSummary();settingsStatus();checkSettings();update();
+    const draft=restoreDraft(!!record);
+    if(settingsError){
+      // Without a usable server copy, matching the defaults cannot clear a dirty draft.
+      settingsBaseline=draft&&draft.changed!==false?null:JSON.stringify(sharedSettings());
+    }
+    // Keep the revision the draft was based on, even if another admin has saved since.
+    if(Number.isSafeInteger(draft?.revision)&&(settingsError||record&&hasChanges()))settingsRevision=draft.revision;
+    presetSummary();settingsStatus();checkSettings();update();
     try{
       const previous=await storedResult(term);
       if(id!==loadId)return;
@@ -438,7 +452,7 @@ async function load(){
     if(error.code==='AUTH_REQUIRED')showLogin('관리자 로그인이 필요합니다.');
   }finally{if(id===loadId){loading=false;update();}}
 }
-function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;resetExecution();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
+function showLogin(text){++loadId;++fileId;$('settings-conflict').close();loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;resetExecution();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
 async function open(){
   try{await TTApi.request('adminBootstrap',{workspaceOnly:true});$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('auth-message').textContent=crossOriginIsolated?'':'계산에 필요한 보안 헤더가 없습니다. Worker 도메인에서 이 페이지를 열어 주세요.';await load();}
   catch(error){showLogin(error.code==='AUTH_REQUIRED'?'관리자 로그인이 필요합니다.':error.message);}

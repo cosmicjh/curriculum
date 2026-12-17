@@ -79,8 +79,28 @@ try{
   assert.equal(await preset.inputValue(),'fast');assert.equal(await page.locator('#workers').inputValue(),'2');
   await page.locator('#workers').fill(defaultWorkers);
   await preset.selectOption('normal');
-  await changeServer({...fast,limits:[3600,1200,300]});
+  // An unsaved draft equal to the defaults must survive failed and incompatible reads.
+  const draftSettings=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('timetable.solver.settings:2027-1')));
+  const originalDraft=await draftSettings();
+  assert.equal(originalDraft.changed,true);assert.equal(originalDraft.revision,1);
+  await page.route('**/api/solverSettings',route=>route.fulfill({status:503,json:{ok:false,error:'설정 조회 실패'}}),{times:1});
   await reopen();
+  assert.match(await serverStatus.innerText(),/저장 안 된 변경 있음.*설정 조회 실패/);
+  await changeServer({...fast,options:{...fast.options,buja:['없는교사']}});
+  await page.locator('#reload').click();await page.locator('#run:enabled').waitFor();
+  assert.deepEqual(await draftSettings(),originalDraft);
+  assert.match(await serverStatus.innerText(),/저장 안 된 변경 있음.*현재 배당과 맞지 않습니다/);
+  await changeServer({...fast,limits:[3600,1200,300]});
+  await page.locator('#reload').click();await page.locator('#run:enabled').waitFor();
+  assert.deepEqual(await draftSettings(),originalDraft);
+
+  // Expire the actual admin cookie before saving and restore the draft on login.
+  await page.context().clearCookies();
+  await saveSettings.click();await page.locator('#login:visible').waitFor();
+  assert(await page.locator('#workspace').isHidden());assert(await conflict.isHidden());
+  assert.deepEqual(await draftSettings(),originalDraft);
+  await page.locator('#password').fill('1234');await page.locator('#login button').click();
+  await page.locator('#run:enabled').waitFor();
   assert.equal(await preset.inputValue(),'normal');
   assert.equal(await serverStatus.innerText(),'저장 안 된 변경 있음');
   await resizeViewport(page,{width:390,height:844});
