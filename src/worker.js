@@ -10,8 +10,8 @@ import {requireEnabled,storeCourseTransfer} from './course-transfer.js';
 import {validTerm,newTermSettings,prepareToolTransfer,readToolTransfer,readCourseTransfer,importPayload} from './tool-transfer.js';
 import {allocationAccess,allocationFreezeError,allocationSchemaMissing,courseMigration,migrationVersion} from './course-migration.js';
 import {courseRequest} from '../modules/allocation/server/api.js';
-const reads=new Set(['allocation','classSwap','bootstrap','student','teacherBootstrap','teacher','roster','classBatch','adminBootstrap','adminStudent','adminSections','adminLinks','adminLessons','adminHistory','adminSettings','dashboard','previewImport','downloadBackup','courseTransfer','toolTransfer']);
-const writes=new Set(['saveAllocation','commitImport','saveStudent','deleteStudent','saveSection','saveOverride','saveBlock','saveBlocks','saveSettings','switchTerm','createTerm','stageToolTransfer','backup','restore','changePassword']);
+const reads=new Set(['allocation','classSwap','bootstrap','student','teacherBootstrap','teacher','roster','classBatch','adminBootstrap','adminStudent','adminSections','adminLinks','adminLessons','adminHistory','adminSettings','dashboard','previewImport','downloadBackup','courseTransfer','toolTransfer','solverSettings']);
+const writes=new Set(['saveAllocation','commitImport','saveStudent','deleteStudent','saveSection','saveOverride','saveBlock','saveBlocks','saveSettings','switchTerm','createTerm','stageToolTransfer','backup','restore','changePassword','saveSolverSettings']);
 const teacherActions=new Set(['allocation','classSwap','teacherBootstrap','teacher','roster','classBatch']);
 async function allocationCounts(db,term,sections){
  // Read each student and linked assignment once. Keep note text inside D1.
@@ -73,6 +73,33 @@ async function adminBoot(db,ctx,req={}){
  return {meta:m,store:{term:ctx.term,settings:ctx.settings,students:studentResult.results.map(r=>({...D.studentSummary(S.studentRow(r)),choiceCount:counts.get(r.id)||0})),sections:[],overrides:[],blocks:[]},loaded:{students:true},lessonCache:{},sectionsRevision:''};
 }
 async function links(db,ctx,includeSections=true){const {store:st,rt}=await S.schedule(db,ctx);return {meta:await S.metadata(db,ctx,true),warnings:rt.warnings,blocks:rt.blocks,teachers:rt.teachers.map(t=>t.name),overrides:st.overrides,manualBlocks:st.blocks,...(includeSections?{sections:st.sections}:{})};}
+async function solverSettings(db,ctx,session,{action,term,settings,expectedRevision}){
+ if(!validTerm(term))throw Error('학년도와 학기를 확인하세요.');
+ if(action==='solverSettings'){
+  const row=await db.first('SELECT content,revision,saved_at FROM solver_settings WHERE term_id=?',term);
+  return row&&{term,revision:row.revision,savedAt:row.saved_at,settings:JSON.parse(row.content)};
+ }
+ const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+ if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0||!object(settings)||Object.keys(settings).length!==2||
+    !object(settings.options)||Object.hasOwn(settings.options,'workers')||!Array.isArray(settings.limits)||
+    settings.limits.length!==3||!settings.limits.every(n=>Number.isFinite(n)&&n>=0&&n<=86400)){
+  Auth.fail(400,'INVALID_REQUEST','계산 설정과 저장 버전을 확인하세요.');
+ }
+ const content=JSON.stringify(settings);
+ if(new TextEncoder().encode(content).length>256*1024)Auth.fail(413,'TOO_LARGE','계산 설정은 256KB 이하로 저장하세요.');
+ const id=crypto.randomUUID(),savedAt=new Date().toISOString();
+ // Guard the admin session against the active platform state, but compare the allocation term's own revision.
+ const statement=expectedRevision===0
+  ?db.prepare('INSERT INTO solver_settings(term_id,content,revision,saved_at) VALUES(?,?,1,?) ON CONFLICT(term_id) DO NOTHING RETURNING revision',term,content,savedAt)
+  :db.prepare('UPDATE solver_settings SET content=?,revision=revision+1,saved_at=? WHERE term_id=? AND revision=? RETURNING revision',content,savedAt,term,expectedRevision);
+ const [,result]=await db.batch([
+  db.prepare('INSERT INTO write_guards(id,expected_revision,expected_term,token_hash,at) VALUES(?,?,?,?,?)',id,ctx.revision,ctx.term,session.token_hash,Date.now()),
+  statement,
+  db.prepare('DELETE FROM write_guards WHERE id=?',id)
+ ]);
+ if(!result.results.length)Auth.fail(409,'SETTINGS_CHANGED','다른 관리자가 계산 설정을 변경했습니다.');
+ return {term,revision:result.results[0].revision,savedAt,settings};
+}
 async function read(db,ctx,req){
  const a=req.action;
  if(a==='bootstrap')return S.meta(ctx);
@@ -341,6 +368,7 @@ async function api(request,env){
     data=await classSwap(db,ctx,session,req);
     if(data.role==='teacher'&&req.swapPayload.term&&req.swapPayload.term!==ctx.term){data.teacherBootstrap=await teacherBoot(db,ctx);const current=await db.first('SELECT revision,active_term FROM app_state WHERE id=1');if(current.revision!==ctx.revision||current.active_term!==ctx.term)Auth.fail(409,'READ_CHANGED','자료가 변경되었습니다. 다시 조회하세요.');}
    }
+   else if(action==='solverSettings'||action==='saveSolverSettings')data=await solverSettings(db,ctx,session,req);
    else if(writes.has(action)){if(req.expectedTerm!==ctx.term||req.expectedRevision!==String(ctx.revision))Auth.fail(409,'CONFLICT','자료 또는 학기가 변경되었습니다. 입력값을 복사한 뒤 새로고침하여 다시 저장하세요.');data=await mutate(db,{...env,request},ctx,session,req,headers);}
    else {data=await read(db,ctx,req);const check=await db.first('SELECT revision,active_term FROM app_state WHERE id=1');if(check.revision!==ctx.revision||check.active_term!==ctx.term)Auth.fail(409,'READ_CHANGED','자료가 변경되었습니다. 다시 조회하세요.');}
   }

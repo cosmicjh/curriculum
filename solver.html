@@ -17,6 +17,11 @@
 <form id="form">
 <section class="step-panel" aria-labelledby="settings-title">
   <h2 id="settings-title"><span class="step-number">2</span>설정</h2>
+  <div class="actions">
+    <button type="button" id="save-settings" disabled>서버에 저장</button>
+    <button type="button" id="load-settings" disabled>서버 설정 불러오기</button>
+    <span id="server-status" class="hint" role="status"></span>
+  </div>
   <div id="settings-panels"></div>
   <template id="settings-calendar"><div id="calendar"></div><p id="calendar-status" class="hint" role="status"></p></template>
   <template id="settings-roles">
@@ -75,4 +80,14 @@
 </form>
 <section class="step-panel" id="result-section" hidden aria-labelledby="result-title"><h2 id="result-title"><span class="step-number">5</span>결과</h2><p id="result-status" role="status"></p><div class="actions"><button id="excel" type="button">엑셀 내려받기</button><button id="json" type="button">result.json 내려받기</button><button id="save" type="button">이 브라우저에 저장</button></div><p id="storage-status" role="status"></p><div id="result"></div></section>
 </div></main><footer class="solver-shell">이 기기에서 계산하며 결과는 서버에 전송하지 않습니다.</footer>
+<dialog id="settings-conflict" aria-labelledby="conflict-title">
+  <form method="dialog">
+    <h2 id="conflict-title">다른 관리자가 설정을 변경했습니다.</h2>
+    <div class="actions">
+      <button value="cancel" autofocus>취소</button>
+      <button value="load">서버 설정 불러오기</button>
+      <button value="overwrite">덮어쓰기</button>
+    </div>
+  </form>
+</dialog>
 </body></html>
