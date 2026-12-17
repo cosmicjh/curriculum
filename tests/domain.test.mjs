@@ -18,7 +18,23 @@ test('original Core.gs synthetic golden results: student, teacher, rosters and 2
  const golden=JSON.parse(await readFile('tests/fixtures/legacy-results.json','utf8')),store=fixture(),rt=Core.runtime(store);
  // The shared operating periods now also clear the legacy teacher's unused Wed-7 room.
  golden.teacher.cells.find(c=>c.day==='수'&&c.period===7).room='';
+ // User approved showing homeroom teachers for Tue-1 Korean on 2026-12-17.
+ for(const student of golden.students)student.cells.find(c=>c.day==='화'&&c.period===1).teachers=['가상교사'];
  assert.deepEqual(store.students.map(s=>Core.studentTimetable(rt,s)),golden.students);assert.deepEqual(Core.teacherTimetable(rt,'가상교사'),golden.teacher);assert.deepEqual(store.sections.map(s=>Core.roster(rt,{kind:'elective',sectionId:s.id})),golden.rosters);
+});
+test('grade 2 homeroom lessons show only teachers of the same class and subject',()=>{
+ const store=fixture(),student={...store.students[0],grade:'2'};
+ store.sections[0].grade='2';
+ store.teacherRows.push(
+  ['2','가상교사둘','','','국어'],['','','','','2-1'],
+  ['3','가상교사셋','','','국어'],['','','','','2-2'],
+  ['4','가상교사넷','','','국 어'],['','','','','2-1'],
+  ['5','가상교사다섯','','','수학'],['','','','','2-1']
+ );
+ const {cells}=Core.studentTimetable(Core.runtime(store),student);
+ assert.deepEqual(cells[2],{day:'월',period:3,subject:'국어',sectionCode:'',room:'',isElective:false,teachers:['가상교사둘','가상교사넷']});
+ assert.deepEqual(cells[1],{day:'월',period:2,subject:'가상과학',sectionCode:'A1',room:'과학실',isElective:true});
+ assert.deepEqual(cells[0],{day:'월',period:1,subject:'창체',sectionCode:'',room:'',isElective:false});
 });
 test('five-file import: grade-3 two/three-unit merge, conflict detection and teacher matrix automatic columns',async()=>{
  const sandbox={};vm.runInNewContext(await readFile('assets/import.js','utf8'),sandbox);const imp=sandbox.TTImport;

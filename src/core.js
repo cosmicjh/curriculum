@@ -127,6 +127,7 @@ var TTCore = (function () {
   function electiveCell(day,p,s) { return {day:day,period:p,subject:s.subject,sectionCode:s.code,room:s.room||'',isElective:true}; }
   function studentTimetable(rt, student) {
     var settings=rt.store.settings||defaultSettings(), own=[];
+    var classKey=number(student.grade)+'-'+number(student.classNum);
     Object.keys(student.choices||{}).forEach(function(subject){var s=rt.byKey[sectionKey(student.grade,subject,student.choices[subject])];if(s)own.push(s);});
     var cells=[];
     DAYS.forEach(function(day){for(var p=1;p<=7;p++){
@@ -148,8 +149,14 @@ var TTCore = (function () {
       var b=(rt.blocks[day+'-'+p]||{})[student.grade], matched=b?own.filter(function(s){return block(s.code)===b;}):[];
       if(matched.length===1){cells.push(electiveCell(day,p,matched[0]));continue;}
       if(matched.length>1){empty.subject='배정 확인';empty.warning=true;cells.push(empty);continue;}
-      var common=ls.find(function(l){return !l.section && l.classKeys.indexOf(number(student.grade)+'-'+number(student.classNum))>=0;});
-      if(common)empty.subject=common.rawSubject;
+      var homeroom=ls.filter(function(l){return !l.section && l.classKeys.indexOf(classKey)>=0;});
+      var common=homeroom[0];
+      if(common){
+        empty.subject=common.rawSubject;
+        var subject=norm(common.rawSubject);
+        var teachers=homeroom.filter(function(l){return norm(l.rawSubject)===subject;}).map(function(l){return l.teacher;});
+        empty.teachers=Array.from(new Set(teachers));
+      }
       cells.push(empty);
     }});
     if(rt.store.allocation)cells.forEach(function(c){if(!c.isElective)return;var section=rt.byKey[sectionKey(student.grade,c.subject,c.sectionCode)],names=[];
