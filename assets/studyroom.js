@@ -1,4 +1,3 @@
-import {seats} from './studyroom-layout.js';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const localDate=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,10);
 const timeFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -16,6 +15,188 @@ function monthRange(month){
  const length=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
  return {from,to:month+'-'+length,length,start:first.getUTCDay()};
 }
+function place(button,{x,y}){
+ button.style.gridColumn=(x+1)+' / span 4';
+ button.style.gridRow=(y+1)+' / span 4';
+}
+function drawSeats(grid,{layoutVersion,layout}){
+ if(grid.dataset.version===String(layoutVersion))return;
+ grid.dataset.version=layoutVersion;
+ grid.parentElement.setAttribute('aria-label',layout.seats.length+'석 배치표');
+ grid.style.setProperty('--cols',layout.cols);
+ grid.style.setProperty('--rows',layout.rows);
+ grid.replaceChildren();
+ for(const seat of layout.seats){
+  const b=document.createElement('button');
+  b.type='button';b.dataset.sr='seat';b.dataset.seat=seat.id;
+  place(b,seat);
+  b.innerHTML='<strong>'+seat.id+'</strong><span data-number hidden></span><span data-name hidden></span>';
+  grid.append(b);
+ }
+}
+
+function layoutEditor(settings,save,reload){
+ const panel=document.createElement('section'),$=s=>panel.querySelector(s);
+ panel.className='sr-layout';
+ panel.innerHTML=`<h3>좌석 배치 <span data-count></span></h3>
+  <div class="sr-toolbar">
+   <label>가로 (칸)<input type="number" name="cols" min="4" max="80" required></label>
+   <label>세로 (칸)<input type="number" name="rows" min="4" max="240" required></label>
+   <button type="button" data-fit>자동 맞춤</button>
+   <button type="button" data-add>좌석 추가</button>
+   <button type="button" data-rename>번호 변경</button>
+   <button type="button" data-remove>삭제</button>
+  </div>
+  <div class="sr-toolbar">
+   <button type="button" data-reset>변경 취소</button>
+   <button type="button" data-save class="primary">배치 저장</button>
+   <span data-dirty></span>
+   <button type="button" data-reload hidden>최신 배치 불러오기</button>
+  </div>
+  <p role="alert"></p>
+  <p role="status"></p>
+  <div class="sr-layout-scroll"><div class="sr-room" role="group" aria-label="좌석 편집"></div></div>`;
+ const room=$('.sr-room'),status=$('[role=status]'),error=$('[role=alert]');
+ const selected=new Set(),buttons=new Map();
+ let draft,base,version,drag;
+ const inside=({x,y})=>x>=0&&y>=0&&x+4<=draft.cols&&y+4<=draft.rows;
+ const free=({x,y},others)=>others.every(s=>Math.abs(x-s.x)>=4||Math.abs(y-s.y)>=4);
+ const dirty=()=>JSON.stringify(base)!==JSON.stringify(draft);
+ function reset(data){
+  base=data.layout;version=data.layoutVersion;draft=structuredClone(base);
+  selected.clear();drag=null;
+  $('[data-reload]').hidden=true;
+  error.textContent='';
+  rebuild();
+ }
+ function rebuild(){
+  for(const key of ['cols','rows'])$('[name='+key+']').value=draft[key];
+  buttons.clear();room.replaceChildren();
+  for(const seat of draft.seats){
+   const b=document.createElement('button');
+   b.type='button';b.textContent=seat.id;b.dataset.id=seat.id;
+   buttons.set(seat,b);room.append(b);
+  }
+  paint();
+ }
+ function paint(message=''){
+  const outside=draft.seats.filter(s=>!inside(s));
+  const invalid=!$('[name=cols]').validity.valid||!$('[name=rows]').validity.valid;
+  // Keep outlying seats reachable while the room is being resized.
+  for(const [key,axis,max] of [['cols','x',80],['rows','y',240]]){
+   const size=Math.max(4,Math.min(max,draft[key]));
+   room.style.setProperty('--'+key,size);
+   room.style.setProperty('--extent-'+key,Math.max(size,...draft.seats.map(s=>s[axis]+4)));
+  }
+  for(const [s,b] of buttons){
+   place(b,s);
+   b.setAttribute('aria-pressed',selected.has(s));
+   b.setAttribute('aria-label',s.id+'번 좌석, 가로 '+(s.x+1)+', 세로 '+(s.y+1)+(inside(s)?'':', 교실 밖'));
+   b.classList.toggle('outside',!inside(s));
+  }
+  $('[data-count]').textContent=draft.seats.length+'석';
+  $('[data-dirty]').textContent=dirty()?'저장 안 됨':'';
+  $('[data-add]').disabled=draft.seats.length===99||invalid;
+  $('[data-rename]').disabled=selected.size!==1;
+  $('[data-remove]').disabled=!selected.size||selected.size===draft.seats.length;
+  $('[data-save]').disabled=!dirty()||invalid||!!outside.length;
+  $('[data-reset]').disabled=!dirty();
+  error.textContent=invalid?'가로 4–80칸, 세로 4–240칸으로 입력하세요.':outside.length?'교실 밖 좌석 '+outside.map(s=>s.id).join(', '):'';
+  status.textContent=message||(selected.size?[...selected].map(s=>s.id).join(', ')+'번 선택':'Shift+클릭으로 여러 좌석 선택 · 방향키로 1칸, Shift+방향키로 4칸 이동');
+ }
+ function select(seat,toggle=false){
+  if(!toggle)selected.clear();
+  if(selected.has(seat))selected.delete(seat);else selected.add(seat);
+  paint();
+ }
+ function move(dx,dy){
+  const others=draft.seats.filter(s=>!selected.has(s));
+  const next=[...selected].map(s=>({s,x:s.x+dx,y:s.y+dy}));
+  if(next.some(p=>!inside(p)||!free(p,others)))return paint('교실 안의 빈 자리로 이동하세요.');
+  for(const {s,x,y} of next)Object.assign(s,{x,y});
+  paint(next.map(({s,x,y})=>s.id+'번 가로 '+(x+1)+', 세로 '+(y+1)).join(' · '));
+ }
+ function add(){
+  let n=1;
+  while(draft.seats.some(s=>Number(s.id)===n))n++;
+  for(let y=0;y<=draft.rows-4;y++)for(let x=0;x<=draft.cols-4;x++){
+   if(!free({x,y},draft.seats))continue;
+   const s={id:String(n).padStart(2,'0'),x,y};
+   draft.seats.push(s);rebuild();select(s);buttons.get(s).focus();return;
+  }
+  paint('빈 자리가 없습니다. 교실을 넓히세요.');
+ }
+ function rename(){
+  if(selected.size!==1)return paint('번호를 바꿀 좌석 하나를 선택하세요.');
+  const [s]=selected,id=prompt('새 좌석 번호 (01–99)',s.id);
+  if(id===null||id===s.id)return;
+  if(!/^(0[1-9]|[1-9][0-9])$/.test(id)||draft.seats.some(s=>s.id===id))return paint('사용하지 않는 번호를 01부터 99까지 두 자리로 입력하세요.');
+  s.id=id;rebuild();buttons.get(s).focus();
+ }
+ function remove(){
+  if(selected.size===draft.seats.length)return paint('좌석은 하나 이상 남겨 두세요.');
+  const index=draft.seats.indexOf([...selected][0]);
+  draft.seats=draft.seats.filter(s=>!selected.has(s));selected.clear();
+  rebuild();buttons.get(draft.seats[index]??draft.seats.at(-1)).focus();
+ }
+ panel.oninput=e=>{
+  draft[e.target.name]=Number(e.target.value);paint();
+ };
+ $('[data-add]').onclick=add;
+ $('[data-remove]').onclick=remove;
+ $('[data-rename]').onclick=rename;
+ $('[data-fit]').onclick=()=>{
+  for(const [axis,key] of [['x','cols'],['y','rows']]){
+   const min=Math.min(...draft.seats.map(s=>s[axis]));
+   for(const s of draft.seats)s[axis]-=min;
+   draft[key]=Math.max(...draft.seats.map(s=>s[axis]))+4;
+  }
+  rebuild();
+ };
+ $('[data-reset]').onclick=()=>reset({layout:base,layoutVersion:version});
+ $('[data-save]').onclick=()=>save({layout:draft,expectedLayoutVersion:version});
+ $('[data-reload]').onclick=reload;
+ const target=e=>draft.seats.find(s=>s.id===e.target.dataset.id);
+ room.onkeydown=e=>{
+  const seat=target(e),delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+  if(!seat||drag||(!delta&&e.key!=='Enter'&&e.key!=='Delete'))return;
+  e.preventDefault();
+  if(!selected.has(seat))select(seat);
+  if(delta)move(...delta.map(v=>v*(e.shiftKey?4:1)));
+  else if(e.key==='Enter')rename();else remove();
+ };
+ room.onclick=e=>{if(!e.detail&&target(e))select(target(e),e.shiftKey);};
+ room.onpointerdown=e=>{
+  const seat=target(e);
+  if(!seat||drag||e.button!==0)return;
+  if(e.shiftKey||!selected.has(seat))select(seat,e.shiftKey);
+  if(!selected.has(seat))return;
+  e.target.setPointerCapture(e.pointerId);
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,seat,shift:e.shiftKey};
+ };
+ function offset(e){
+  const cell=parseFloat(getComputedStyle(room).gridTemplateColumns);
+  return [Math.round((e.clientX-drag.x)/cell),Math.round((e.clientY-drag.y)/cell)];
+ }
+ room.onpointermove=e=>{
+  if(drag?.id!==e.pointerId)return;
+  const [dx,dy]=offset(e);
+  for(const s of selected)buttons.get(s).style.translate='calc('+dx+' * var(--cell)) calc('+dy+' * var(--cell))';
+ };
+ room.onpointerup=room.onlostpointercapture=e=>{
+  if(drag?.id!==e.pointerId)return;
+  const [dx,dy]=offset(e),{seat,shift}=drag;drag=null;
+  for(const s of selected)buttons.get(s).style.translate='';
+  if(e.type!=='pointerup')return;
+  if(dx||dy)move(dx,dy);else if(!shift)select(seat);
+ };
+ reset(settings);
+ return {panel,dirty,reset,fail(e){
+  error.textContent=e.message;
+  if(e.code==='LAYOUT_CONFLICT')$('[data-reload]').hidden=false;
+ }};
+}
+
 export function mountStudyroom(root,{request,admin=false}){
  const state={view:'current',dashboard:null,query:null,pending:null},$=s=>root.querySelector(s);
  const lists={current:listPreferences(),query:listPreferences()};
@@ -32,13 +213,12 @@ export function mountStudyroom(root,{request,admin=false}){
  async function api(op,args={}){return request('studyroom',{op,...args});}
  async function run(fn,queue=false){if(busy){if(queue)queued=fn;return;}busy=true;root.setAttribute('aria-busy','true');$('[data-sr-error]').textContent='';try{await fn();}catch(e){$('[data-sr-error]').textContent=e.message;}finally{busy=false;root.setAttribute('aria-busy','false');if(queued){const next=queued;queued=null;run(next);}}}
  function renderCurrent(){
-  content.innerHTML='<div class="sr-toolbar sr-attendance-toolbar"><strong data-sr-session></strong>'+toggleGroup('display','보기',[['seats','좌석'],['list','목록']])+button('refresh','새로고침','class="sr-current-refresh"')+'</div><div class="sr-count"><span data-sr-count></span><div data-sr-grades hidden>'+toggleGroup('grade','학년',grades)+'</div></div><div class="sr-seat-scroll" tabindex="0" aria-label="99석 배치표"><div class="sr-seat-grid"></div></div><div class="sr-table" data-sr-list hidden></div>';
-  const grid=$('.sr-seat-grid');
-  for(const [code,row,column] of seats){const b=document.createElement('button');b.type='button';b.dataset.sr='seat';b.dataset.seat=code;b.style.gridRow=(row-6)+' / span 4';b.style.gridColumn=column;b.innerHTML='<strong>'+code+'</strong><span data-number hidden></span><span data-name hidden></span>';grid.append(b);}
+  content.innerHTML='<div class="sr-toolbar sr-attendance-toolbar"><strong data-sr-session></strong>'+toggleGroup('display','보기',[['seats','좌석'],['list','목록']])+button('refresh','새로고침','class="sr-current-refresh"')+'</div><div class="sr-count"><span data-sr-count></span><div data-sr-grades hidden>'+toggleGroup('grade','학년',grades)+'</div></div><div class="sr-seat-scroll" tabindex="0"><div class="sr-seat-grid"></div></div><div class="sr-table" data-sr-list hidden></div>';
   paintCurrent();
  }
  function paintCurrent(){
   const d=state.dashboard;if(!d||state.view!=='current')return;
+  drawSeats($('.sr-seat-grid'),d);
   $('[data-sr-session]').textContent=d.current?d.current.label+' · '+d.current.date+(d.enabled?'':' · 접수 중지'):'접수 중인 회차 없음';
   const bySeat=new Map(d.rows.map(r=>[r.seat,r]));
   for(const b of root.querySelectorAll('[data-sr="seat"]')){
@@ -208,10 +388,25 @@ export function mountStudyroom(root,{request,admin=false}){
   $('[data-sr="previous"]').disabled=!q.offset;
   $('[data-sr="next"]').disabled=q.next===null;
  }
+ let editor;
+ function updateLayout(args){
+  run(async()=>{
+   editor.panel.inert=true;
+   try{
+    const data=await api(args?'saveLayout':'settings',args);
+    editor.reset(data);
+    if(args)editor.panel.querySelector('[role=status]').textContent='배치를 저장했습니다.';
+   }catch(e){editor.fail(e);return;}
+   finally{editor.panel.inert=false;}
+   await refresh();
+  });
+ }
  async function renderSettings(){
   const settings=await api('settings'),rules=settings.schedules[0]?JSON.parse(settings.schedules[0].definitions):[];
   const interval='<form data-sr-form="refreshInterval" class="sr-toolbar"><label>자동 새로고침<select name="seconds">'+refreshIntervals.map(([seconds,label])=>'<option value="'+seconds+'"'+(seconds===refreshSeconds?' selected':'')+'>'+label+'</option>').join('')+'</select></label><button>저장</button></form>';
   content.innerHTML='<h3>현재 출석</h3>'+interval+'<h3>접수</h3><form data-sr-form="enabled" class="sr-toolbar"><label class="sr-check"><input name="enabled" type="checkbox" '+(state.dashboard.enabled?'checked':'')+'>학생 접수 허용</label><button>저장</button></form><p>자동 마감 '+(state.dashboard.cronEnabled?'설정됨':'미설정')+(state.dashboard.lastRunAt?' · '+esc(state.dashboard.lastRunAt):'')+'</p>'+(state.dashboard.lastError?'<p role="alert">'+esc(state.dashboard.lastError)+'</p>':'')+'<h3>시정</h3><form data-sr-form="schedule">'+field('적용일','<input type="date" name="effectiveDate" value="'+(rules.length?new Date(Date.now()+33*3600000).toISOString().slice(0,10):localDate())+'" required>')+'<div class="sr-rules"></div><div class="sr-toolbar">'+button('addRule','회차 추가')+'<button class="primary">시정 저장</button></div></form><h3>자료</h3>'+button('export','출석 자료 내보내기');
+  if(!editor?.dirty())editor=layoutEditor(settings,updateLayout,()=>updateLayout());
+  $('[data-sr-form=schedule]').after(editor.panel);
   for(const r of rules.length?rules:[{}])addRule(r);
  }
  function addRule(r={}){const div=document.createElement('div');div.className='sr-rule';div.dataset.id=r.id||crypto.randomUUID();div.innerHTML=field('회차 이름','<input name="label" value="'+esc(r.label==='아침'?'오전':r.label||'')+'" maxlength="30" required>')+'<fieldset><legend>요일</legend>'+['월','화','수','목','금','토','일'].map((d,i)=>'<label class="sr-check"><input type="checkbox" value="'+(i+1)+'" '+(r.days?.includes(i+1)?'checked':'')+'>'+d+'</label>').join('')+'</fieldset>'+field('접수 시작','<input name="start" type="time" value="'+esc(r.start||'')+'" required>')+field('저장·초기화','<input name="end" type="time" value="'+esc(r.end||'')+'" required>')+button('removeRule','삭제');$('.sr-rules').append(div);}

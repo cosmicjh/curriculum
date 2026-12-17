@@ -1,6 +1,21 @@
 import {fail} from './auth.js';
 export function check(value,message){if(!value)fail(400,'INVALID_REQUEST',message);}
 export const seat=value=>{check(typeof value==='string'&&/^(0[1-9]|[1-9][0-9])$/.test(value),'좌석 QR을 다시 확인하세요.');return value;};
+export function layout(value){
+ const {cols,rows,seats}=value??{};
+ check(Number.isInteger(cols)&&cols>=4&&cols<=80&&Number.isInteger(rows)&&rows>=4&&rows<=240,'가로 4–80칸, 세로 4–240칸으로 입력하세요.');
+ check(Array.isArray(seats)&&seats.length>=1&&seats.length<=99,'좌석은 1개부터 99개까지 배치하세요.');
+ const placed=[];
+ for(const item of seats){
+  const {id,x,y}=item??{};
+  seat(id);
+  check(!placed.some(s=>s.id===id),id+'번 좌석이 중복됩니다.');
+  check(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&y>=0&&x+4<=cols&&y+4<=rows,id+'번 좌석이 교실 밖에 있습니다.');
+  check(!placed.some(s=>Math.abs(s.x-x)<4&&Math.abs(s.y-y)<4),id+'번 좌석이 다른 좌석과 겹칩니다.');
+  placed.push({id,x,y});
+ }
+ return {cols,rows,seats:placed};
+}
 export const number=value=>{check(typeof value==='string'&&/^[1-3](0[1-9]|[1-9][0-9])(0[1-9]|[1-9][0-9])$/.test(value),'학번 5자리를 입력하세요.');return value;};
 export const requestId=value=>{check(typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value),'요청을 다시 준비해 주세요.');return value;};
 export function date(value){const parsed=new Date(value+'T00:00:00Z');check(typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value,'날짜를 확인하세요.');return value;}
