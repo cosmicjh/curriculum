@@ -3,8 +3,22 @@ import * as S from './storage.js';
 import * as D from './studyroom-domain.js';
 import {digest} from './crypto.js';
 const uid=()=>crypto.randomUUID(),iso=()=>new Date().toISOString();
-const schedules=(db,ctx)=>db.all('SELECT * FROM sr_schedules WHERE term_id=? ORDER BY effective_date DESC,version DESC',ctx.term);
+const schedulesSQL='SELECT * FROM sr_schedules WHERE term_id=? ORDER BY effective_date DESC,version DESC';
+const schedules=(db,ctx)=>db.all(schedulesSQL,ctx.term);
+const currentRule=(db,ctx,now)=>db.prepare('SELECT * FROM sr_schedules WHERE term_id=? AND effective_date<=? ORDER BY effective_date DESC,version DESC LIMIT 1',ctx.term,D.localTime(now).date);
+const policyQuery=(db,ctx)=>db.prepare('SELECT coalesce((SELECT enabled FROM sr_term_policy WHERE term_id=?),0) AS enabled, coalesce((SELECT seconds FROM sr_refresh_intervals WHERE term_id=?),30) AS refresh_seconds',ctx.term,ctx.term);
+const policyData=row=>({enabled:Boolean(row.enabled),refreshSeconds:row.refresh_seconds});
 const state=db=>db.first('SELECT * FROM sr_state WHERE id=1');
+const layoutStateSQL='SELECT s.*, l.version AS layoutVersion, l.layout FROM sr_state s CROSS JOIN (SELECT version,layout FROM sr_layouts ORDER BY version DESC LIMIT 1) l WHERE s.id=1';
+function requireLayout(st){
+ if(!st)A.fail(409,'LAYOUT_UNAVAILABLE','좌석 배치가 준비되지 않았습니다. 관리자에게 문의하세요.');
+ return st;
+}
+const layoutState=async db=>requireLayout(await db.first(layoutStateSQL));
+const layoutData=st=>({layoutVersion:st.layoutVersion,layout:JSON.parse(st.layout)});
+function requireSeat(st,id){
+ if(!JSON.parse(st.layout).seats.some(s=>s.id===id))A.fail(409,'SEAT_UNKNOWN','없는 좌석입니다. 교사에게 확인하세요.');
+}
 const enabled=async(db,ctx)=>Boolean((await db.first('SELECT enabled FROM sr_term_policy WHERE term_id=?',ctx.term))?.enabled);
 const recordColumns=['id','session_id','person_id','term_id','student_id','student_number','name','seat','state','first_at','last_at','confirmed_by','confirmed_name','confirmed_at','version','note'];
 function saveRecord(db,r){return db.prepare(`INSERT INTO sr_attendance(${recordColumns}) VALUES(${recordColumns.map(()=>'?')}) ON CONFLICT(id) DO UPDATE SET seat=excluded.seat,state=excluded.state,last_at=excluded.last_at,confirmed_by=excluded.confirmed_by,confirmed_name=excluded.confirmed_name,confirmed_at=excluded.confirmed_at,version=excluded.version,note=excluded.note`,...recordColumns.map(k=>r[k]??null));}
@@ -52,7 +66,9 @@ async function student(db,ctx,req,submit){
   try{
    if(submit){const prior=await replay(db,req.requestId,fingerprint,ctx.term,req.studentKey);if(prior)return prior;}
    if(attempt){const next=await S.context(db);if(next.term!==ctx.term)A.fail(409,'TERM_CHANGED','학기가 변경되었습니다. 다시 접속하세요.');ctx=next;}
-   const now=iso(),[st,person]=await Promise.all([state(db),findStudent(db,ctx,n)]),s=await openSession(db,ctx,now);
+   const now=iso(),[st,person]=await Promise.all([layoutState(db),findStudent(db,ctx,n)]);
+   requireSeat(st,seat);
+   const s=await openSession(db,ctx,now);
    if(!person||!person.eligible)A.fail(404,'NOT_ELIGIBLE','이용 가능한 학생 정보가 없습니다. 교사에게 확인하세요.');
    if(submit&&req.expectedSessionId&&req.expectedSessionId!==s.id)A.fail(409,'SESSION_CHANGED','학기 또는 회차가 변경되었습니다. 학생 정보를 다시 확인하세요.');
    const info={studentNumber:n,name:person.name,seat,session:{id:s.id,label:s.label,date:s.date,endsAt:s.ends_at}};
@@ -80,11 +96,19 @@ async function student(db,ctx,req,submit){
   }
  }
 }
+export async function dashboardLayout(db,status,sessionId){
+ const data=layoutData(status);
+ if(!sessionId)return {...data,rows:[]};
+ const sql="SELECT * FROM sr_attendance WHERE session_id=? AND state='active' ORDER BY student_number";
+ const rows=await db.all(sql,sessionId),ids=new Set(data.layout.seats.map(s=>s.id));
+ if(rows.every(r=>ids.has(r.seat)))return {...data,rows};
+ const [latest,active]=await db.batch([db.prepare(layoutStateSQL),db.prepare(sql,sessionId)]);
+ return {...layoutData(requireLayout(latest.results[0])),rows:active.results};
+}
 async function dashboard(db,ctx,env){
- const now=iso(),[st,rules,policy]=await db.batch([db.prepare('SELECT * FROM sr_state WHERE id=1'),db.prepare('SELECT * FROM sr_schedules WHERE term_id=? AND effective_date<=? ORDER BY effective_date DESC,version DESC LIMIT 1',ctx.term,D.localTime(now).date),db.prepare('SELECT coalesce((SELECT enabled FROM sr_term_policy WHERE term_id=?),0) AS enabled, coalesce((SELECT seconds FROM sr_refresh_intervals WHERE term_id=?),30) AS refresh_seconds',ctx.term,ctx.term)]);
- const status=st.results[0],current=D.currentSession(rules.results,ctx,now);
- const rows=current?await db.all("SELECT * FROM sr_attendance WHERE session_id=? AND state='active' ORDER BY student_number",current.id):[];
- return {revision:status.revision,enabled:Boolean(policy.results[0]?.enabled),refreshSeconds:policy.results[0]?.refresh_seconds??30,current,rows,serverAt:now,lastRunAt:status.last_run_at,lastError:status.last_error,cronEnabled:env.STUDYROOM_CRON_ENABLED==='true',testLabel:env.STUDYROOM_TEST_MODE==='true'?'가상 검증':'',term:ctx.term,academicYear:ctx.settings.academicYear};
+ const now=iso(),[st,rules,policy]=await db.batch([db.prepare(layoutStateSQL),currentRule(db,ctx,now),policyQuery(db,ctx)]);
+ const status=requireLayout(st.results[0]),current=D.currentSession(rules.results,ctx,now);
+ return {...await dashboardLayout(db,status,current?.id),revision:status.revision,...policyData(policy.results[0]),current,serverAt:now,lastRunAt:status.last_run_at,lastError:status.last_error,cronEnabled:env.STUDYROOM_CRON_ENABLED==='true',testLabel:env.STUDYROOM_TEST_MODE==='true'?'가상 검증':'',term:ctx.term,academicYear:ctx.settings.academicYear};
 }
 async function students(db,ctx,req){
  const search=String(req.search||'').trim().slice(0,80),q='%'+search+'%';
@@ -129,10 +153,10 @@ async function changeAttendance(db,ctx,req,session){
  const actor='role:'+session.role;
  const fingerprint=await digest(JSON.stringify(['change',actor,req.change,req.recordId||'',req.studentNumber||'',req.seat||'',reason,note,req.expectedRecordVersion??null,req.expectedSessionId??null]));
  const prior=await replay(db,req.requestId,fingerprint,ctx.term);if(prior)return prior;
- const st=await state(db),now=iso();let r,s,expectedRecord=null;
+ const st=await layoutState(db),now=iso();let r,s,expectedRecord=null;
  if(req.change==='manual'){
   s=await openSession(db,ctx,now);if(req.expectedSessionId!==s.id)A.fail(409,'SESSION_CHANGED','회차가 변경되었습니다. 현재 회차를 확인하고 다시 등록하세요.');
-  const person=await findStudent(db,ctx,D.number(req.studentNumber));D.check(person?.eligible,'이용 가능한 학생을 선택하세요.');D.seat(req.seat);
+  const person=await findStudent(db,ctx,D.number(req.studentNumber));D.check(person?.eligible,'이용 가능한 학생을 선택하세요.');requireSeat(st,D.seat(req.seat));
   const old=await db.first('SELECT * FROM sr_attendance WHERE session_id=? AND person_id=?',s.id,person.person_id);D.check(!old||old.state==='cancelled','이미 제출한 학생입니다.');
   r={id:old?.id||uid(),session_id:s.id,person_id:person.person_id,term_id:ctx.term,student_id:person.id,student_number:req.studentNumber,name:person.name,seat:req.seat,state:'active',first_at:old?.first_at||now,last_at:now,version:(old?.version||0)+1,confirmed_by:null,confirmed_name:null,confirmed_at:null,note};
   if(old){for(const k of ['term_id','student_id','student_number','name'])r[k]=old[k];if(req.note==null)r.note=old.note;}
@@ -143,12 +167,41 @@ async function changeAttendance(db,ctx,req,session){
   expectedRecord={id:r.id,version:r.version};
   if(req.change==='cancel'){r.state='cancelled';Object.assign(r,{confirmed_by:null,confirmed_name:null,confirmed_at:null});}
   if(['restore','move'].includes(req.change)){
-   if(req.change==='move')r.seat=D.seat(req.seat);r.state='active';Object.assign(r,{confirmed_by:null,confirmed_name:null,confirmed_at:null});
+   if(req.change==='move')r.seat=D.seat(req.seat);
+   if(req.change==='move'||r.session_id===D.currentSession(await schedules(db,ctx),ctx,now)?.id)requireSeat(st,r.seat);
+   r.state='active';Object.assign(r,{confirmed_by:null,confirmed_name:null,confirmed_at:null});
   }
   if(req.change==='note'||req.note!=null)r.note=note;
   r.last_at=now;r.version++;
  }
  await commit(db,ctx,st,{kind:'attendance',token_hash:session.token_hash,record_id:expectedRecord?.id,record_version:expectedRecord?.version,session_id:s?.id},[...(s?[saveSession(db,s)]:[]),saveRecord(db,r),event(db,{requestId:req.requestId,fingerprint,action:req.change,sessionId:r.session_id,personId:r.person_id,actor,reason,record:r})]);return r;
+}
+async function saveLayout(db,ctx,req,session){
+ const layout=D.layout(req.layout),ids=new Set(layout.seats.map(s=>s.id));
+ for(let attempt=0;;attempt++){
+  const now=iso();
+  const [status,rules,active]=await db.batch([
+   db.prepare(layoutStateSQL),currentRule(db,ctx,now),
+   db.prepare("SELECT a.session_id,a.seat FROM sr_sessions s JOIN sr_attendance a ON a.session_id=s.id WHERE s.date=? AND a.term_id=? AND a.state='active' ORDER BY a.seat",D.localTime(now).date,ctx.term)
+  ]);
+  const st=requireLayout(status.results[0]);
+  if(req.expectedLayoutVersion!==st.layoutVersion)A.fail(409,'LAYOUT_CONFLICT','다른 관리자가 좌석 배치를 변경했습니다.');
+  const current=D.currentSession(rules.results,ctx,now);
+  const removed=active.results.filter(r=>r.session_id===current?.id&&!ids.has(r.seat)).map(r=>r.seat);
+  D.check(!removed.length,'출석 중인 좌석은 없앨 수 없습니다. '+removed.join(', '));
+  const version=st.layoutVersion+1,at=iso(),actor='role:admin';
+  try{
+   await commit(db,ctx,st,adminActor(session),[
+    db.prepare('INSERT INTO sr_layouts(id,version,layout,created_at,actor) VALUES(?,?,?,?,?)',uid(),version,JSON.stringify(layout),at,actor),
+    event(db,{action:'layout',actor,at,record:{version}})
+   ]);
+   return {layoutVersion:version,layout,baseRevision:st.revision,revision:st.revision+1};
+  }catch(error){
+   if(!matchesD1(error,/sr_revision_conflict/))throw error;
+   if(attempt>=6)A.fail(409,'LAYOUT_BUSY','접속이 많아 배치를 저장하지 못했습니다. 다시 저장하세요.');
+   await new Promise(resolve=>setTimeout(resolve,15*2**attempt*(1+Math.random())));
+  }
+ }
 }
 async function configure(db,ctx,req,session){
  const st=await state(db);requireRevision(st,req);D.check(typeof req.enabled==='boolean','접수 상태를 확인하세요.');const statements=[];
@@ -177,7 +230,7 @@ export async function runStudyroomSchedule(db,now=iso()){
 export async function studyroom(db,ctx,env,req,request){
  const op=req.op;
  if(['studentInfo','submit'].includes(op)){await A.rateLimit(db,request,'sr-student',1200);return student(db,ctx,req,op==='submit');}
- const adminOps=new Set(['configuration','refreshInterval','setMember','linkStudent','export','closeDue']);
+ const adminOps=new Set(['saveLayout','configuration','refreshInterval','setMember','linkStudent','export','closeDue']);
  const session=await A.authenticate(db,request,adminOps.has(op)?'admin':'teacher',env);
  if(req.viewTerm&&req.viewTerm!==ctx.term)A.fail(409,'TERM_CHANGED','활성 학기가 변경되었습니다.');
  if(op==='dashboard')return dashboard(db,ctx,env);
@@ -194,7 +247,12 @@ export async function studyroom(db,ctx,env,req,request){
    event(db,{action:'refreshInterval',actor:'role:admin',record:{term:ctx.term,seconds:req.seconds}})
   ]);return true;
  }
- if(op==='settings')return {revision:(await state(db)).revision,schedules:await schedules(db,ctx)};
+ if(op==='saveLayout')return saveLayout(db,ctx,req,session);
+ if(op==='settings'){
+  const [status,rules,policy]=await db.batch([db.prepare(layoutStateSQL),db.prepare(schedulesSQL,ctx.term),policyQuery(db,ctx)]);
+  const st=requireLayout(status.results[0]);
+  return {...layoutData(st),...policyData(policy.results[0]),revision:st.revision,schedules:rules.results};
+ }
  if(op==='setMember'){
   const st=await state(db);requireRevision(st,req);D.check(typeof req.enabled==='boolean'&&await db.first('SELECT id FROM student_people WHERE id=?',req.personId||''),'학생·이용 상태를 확인하세요.');
   await commit(db,ctx,st,adminActor(session),[db.prepare('INSERT INTO sr_members VALUES(?,?) ON CONFLICT(person_id) DO UPDATE SET enabled=excluded.enabled',req.personId,req.enabled?1:0),event(db,{action:'membership',actor:'role:admin',personId:req.personId,record:{enabled:req.enabled}})]);return true;
@@ -209,7 +267,7 @@ export async function studyroom(db,ctx,env,req,request){
  }
  if(op==='closeDue')return runStudyroomSchedule(db);
  if(op==='export'){
-  const data={};for(const table of ['student_people','student_person_links','sr_state','sr_term_policy','sr_members','sr_schedules','sr_sessions','sr_attendance','sr_events','sr_archives'])data[table]=await db.all('SELECT * FROM '+table);
+  const data={};for(const table of ['student_people','student_person_links','sr_state','sr_term_policy','sr_members','sr_schedules','sr_sessions','sr_attendance','sr_events','sr_archives','sr_layouts'])data[table]=await db.all('SELECT * FROM '+table);
   const after=await state(db),tt=await S.context(db);D.check(data.sr_state[0].revision===after.revision&&tt.revision===ctx.revision&&tt.term===ctx.term,'자료가 변경되었습니다. 다시 내보내세요.');return {format:'school-studyroom-export',schemaVersion:1,exportedAt:iso(),data,sha256:await digest(JSON.stringify(data))};
  }
  A.fail(404,'NOT_FOUND','스터디룸 요청을 찾을 수 없습니다.');

@@ -17,7 +17,7 @@ async function api(op,args){
   if(remaining<=0)break;
   try{return await TTApi.request('studyroom',{op,...args},{timeoutMs:Math.min(timeoutMs,remaining)});}
   catch(e){
-   if(!(e.code==='NETWORK_ERROR'||e.code==='TIMEOUT'||e.status===429||e.status===503&&e.code==='SR_RETRY'||e.status>=500&&e.code==='UPSTREAM_ERROR'))throw e;
+   if(e.code==='SEAT_UNKNOWN'||!(e.code==='NETWORK_ERROR'||e.code==='TIMEOUT'||e.status===429||e.status===503&&e.code==='SR_RETRY'||e.status>=500&&e.code==='UPSTREAM_ERROR'))throw e;
    if(attempt===maxRetries)break;
    const retryAfter=e.status===429?retryAfterMs(e.retryAfter):0;
    const delay=Math.max(500*2**attempt*(1+Math.random()),retryAfter?retryAfter+1000*Math.random():0);

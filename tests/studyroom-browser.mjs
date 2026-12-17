@@ -24,22 +24,27 @@ try{
  const admin=await h.login();assert((await h.mutation('restore',{backup:backup()},admin.cookie)).ok);
  const api=(op,data={})=>h.api('studyroom',{op,...data},admin.cookie),rev=async()=>(await api('dashboard')).data.revision;
  assert((await api('configuration',{expectedRevision:await rev(),enabled:true,schedule:{effectiveDate:now.date,definitions:[{id:'test',label:'아침',days:[1,2,3,4,5,6,7],start:'00:00',end:'23:59'}]}})).ok);
- const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,channel:process.env.STUDYROOM_BROWSER==='webkit'?undefined:chromiumChannel});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
- await disableFullscreen(ctx);
- await ctx.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
- if(process.env.STUDYROOM_BROWSER==='webkit'){
-  // WebKit rejects Secure cookies on this HTTP-only local harness. Relay them in test memory.
-  const sessions=new WeakMap();
-  await ctx.route('**/api/*',async route=>{
-   const request=route.request(),page=request.frame().page(),headers={...request.headers()};
-   if(sessions.has(page))headers.cookie=sessions.get(page);
-   const response=await h.mf.dispatchFetch(request.url(),{method:request.method(),headers,body:request.postData()});
-   const cookies=response.headers.getSetCookie();
-   if(cookies.length)sessions.set(page,cookies.map(cookie=>cookie.split(';')[0]).join('; '));
-   const output=Object.fromEntries(response.headers);delete output['set-cookie'];
-   await route.fulfill({status:response.status,headers:output,body:Buffer.from(await response.arrayBuffer())});
-  });
+ const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,channel:process.env.STUDYROOM_BROWSER==='webkit'?undefined:chromiumChannel});
+ async function createContext(){
+  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+  await disableFullscreen(ctx);
+  await ctx.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
+  if(process.env.STUDYROOM_BROWSER==='webkit'){
+   // WebKit rejects Secure cookies on this HTTP-only local harness. Relay them in test memory.
+   const sessions=new WeakMap();
+   await ctx.route('**/api/*',async route=>{
+    const request=route.request(),page=request.frame().page(),headers={...request.headers()};
+    if(sessions.has(page))headers.cookie=sessions.get(page);
+    const response=await h.mf.dispatchFetch(request.url(),{method:request.method(),headers,body:request.postData()});
+    const cookies=response.headers.getSetCookie();
+    if(cookies.length)sessions.set(page,cookies.map(cookie=>cookie.split(';')[0]).join('; '));
+    const output=Object.fromEntries(response.headers);delete output['set-cookie'];
+    await route.fulfill({status:response.status,headers:output,body:Buffer.from(await response.arrayBuffer())});
+   });
+  }
+  return ctx;
  }
+ const ctx=await createContext();
  const page=await ctx.newPage();page.on('pageerror',e=>errors.push(e.message));
  await step('mobile QR submission uses shared D1 roster and retries the same request after lost response',async()=>{
   await resizeViewport(page,{width:390,height:844});await page.goto(url+'/studyroom-student.html?seat=99');
@@ -223,7 +228,7 @@ try{
   await resizeViewport(teacher,{width:320,height:760});
   const positions=await sr.locator('[data-sr="seat"]').evaluateAll(buttons=>buttons.map(button=>{
    const style=getComputedStyle(button);
-   return [button.dataset.seat,Number(style.gridRowStart)+6,Number(style.gridColumnStart)];
+   return [button.dataset.seat,Number(style.gridRowStart)+6,(Number(style.gridColumnStart)-1)/4+1];
   }));
   assert.deepEqual(positions,seats,'mobile seats follow the original layout coordinates');
   assert.equal(await sr.locator('[data-seat="98"]').textContent(),'98');
@@ -558,7 +563,137 @@ try{
   await refreshForm.getByRole('button',{name:'저장'}).click();
   await manager.waitForFunction(()=>document.querySelector('.studyroom')?.getAttribute('aria-busy')==='false');
   assert.equal((await api('dashboard')).data.refreshSeconds,60);
-  await manager.screenshot({path:'test-results/studyroom/settings-desktop.png',fullPage:true});await manager.close();
+  await manager.screenshot({path:'test-results/studyroom/settings-desktop.png',fullPage:true});
+  await step('layout editor keeps drafts, moves groups, rejects overlap and refreshes saved seats',async()=>{
+   const panel=m.locator('.sr-layout'),seat=id=>panel.locator('[data-id="'+id+'"]');
+   const x=id=>seat(id).evaluate(b=>Number(b.style.gridColumnStart)-1);
+   const tab=async view=>{await m.locator('[data-view='+view+']').click();await managerIdle();};
+   const drag=async(id,cells)=>{
+    await seat(id).scrollIntoViewIfNeeded();
+    const box=await seat(id).boundingBox(),left=box.x+box.width/2,top=box.y+box.height/2;
+    await manager.mouse.move(left,top);await manager.mouse.down();
+    await manager.mouse.move(left+cells*box.width/4,top,{steps:4});await manager.mouse.up();
+   };
+   const cols=panel.locator('[name=cols]');
+   await cols.fill('20');assert(await panel.locator('[data-save]').isDisabled());
+   assert(await panel.locator('.outside').count()>0);
+   await panel.locator('[data-reset]').click();assert.equal(await cols.inputValue(),'32');
+   await drag('99',1);assert.equal(await x('99'),9);
+   await drag('99',7);assert.equal(await x('99'),9);
+   await seat('98').click({modifiers:['Shift']});
+   await drag('99',1);
+   assert.deepEqual([await x('99'),await x('98')],[10,17]);
+   await seat('99').press('Shift+ArrowLeft');
+   await seat('99').press('ArrowRight');
+   assert.deepEqual([await x('99'),await x('98')],[7,14]);
+   await seat('97').press('Delete');
+   await seat('96').click();await panel.locator('[data-remove]').click();
+   await panel.locator('[data-add]').click();
+   assert.equal(await x('96'),0);
+   manager.once('dialog',d=>d.accept('97'));
+   await seat('96').press('Enter');
+   assert.equal(await x('97'),0);
+   await cols.fill('50');await panel.locator('[data-fit]').click();
+   assert.equal(await cols.inputValue(),'32');
+   await tab('current');await tab('settings');
+   assert.equal(await panel.locator('[data-dirty]').textContent(),'저장 안 됨');
+   assert.equal(await x('99'),7);
+   await panel.locator('[data-save]').click();await managerIdle();
+   assert.equal(await panel.locator('[data-dirty]').textContent(),'');
+   await tab('current');
+   assert.equal(await m.locator('.sr-seat-scroll').getAttribute('aria-label'),'98석 배치표');
+   assert.equal(await m.locator('[data-seat="99"]').evaluate(b=>b.style.gridColumnStart),'8');
+   assert.equal(await m.locator('[data-seat="96"]').count(),0);
+   await tab('settings');await cols.fill('40');
+   const {layout,layoutVersion}= (await api('dashboard')).data;
+   assert((await api('saveLayout',{layout,expectedLayoutVersion:layoutVersion})).ok);
+   await panel.locator('[data-save]').click();await managerIdle();
+   assert.equal(await cols.inputValue(),'40');
+   await panel.locator('[data-reload]').click();await managerIdle();
+   assert.equal(await cols.inputValue(),'32');
+  });
+  async function saveRoomWidth(cols){
+   await m.locator('.sr-layout [name=cols]').fill(String(cols));
+   const [response]=await Promise.all([
+    manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='saveLayout'),
+    m.locator('[data-save]').click()
+   ]);
+   await managerIdle();
+   assert.equal(response.status(),200);
+   assert.equal(await m.locator('.sr-layout [data-dirty]').textContent(),'');
+   return (await response.json()).data;
+  }
+  await step('one admin can save a schedule immediately after saving the layout',async()=>{
+   await m.locator('[data-view=settings]').click();await managerIdle();
+   const displayed=await rev();
+   await m.locator('.sr-rule [name=label]').fill('단독 관리자 시정');
+   const saved=await saveRoomWidth(34);
+   assert.deepEqual([saved.baseRevision,saved.revision],[displayed,displayed+1]);
+   const [res]=await Promise.all([
+    manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='configuration'),
+    m.locator('[data-sr-form=schedule] button.primary').click()
+   ]);
+   await managerIdle();
+   assert.equal(res.request().postDataJSON().expectedRevision,saved.revision);
+   assert.equal(res.status(),200);
+   assert.equal(JSON.parse((await api('settings')).data.schedules[0].definitions)[0].label,'단독 관리자 시정');
+  });
+  await step('layout save cannot silently rebase a stale schedule from another admin',async()=>{
+   await m.locator('[data-view=settings]').click();await managerIdle();
+   const displayed=await rev();
+   const label=m.locator('.sr-rule [name=label]');
+   await label.fill('첫 관리자 초안');
+   await refreshForm.locator('select').selectOption('120');
+   await m.locator('[name=enabled]').uncheck();
+   const otherContext=await createContext();
+   try{
+    const other=await otherContext.newPage();
+    other.on('pageerror',e=>errors.push(e.message));
+    await other.goto(url+'/admin.html');await other.locator('#password').fill('1234');
+    await other.locator('form[data-form=login] button').click();
+    await clickMenu(other,other.locator('[data-action=admin-tab][data-tab=studyroom]'));
+    const second=other.locator('.studyroom');
+    await second.locator('[aria-current=page][data-view=current]').waitFor();
+    await other.waitForFunction(()=>document.querySelector('.studyroom')?.getAttribute('aria-busy')==='false');
+    await second.locator('[data-view=settings]').click();
+    await second.locator('.sr-rule [name=label]').fill('두 번째 관리자 시정');
+    const [saved]=await Promise.all([
+     other.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='configuration'),
+     second.locator('[data-sr-form=schedule] button.primary').click()
+    ]);
+    assert.equal(saved.request().postDataJSON().expectedRevision,displayed);
+    assert.equal(saved.status(),200);
+   }finally{await otherContext.close();}
+   const layoutSave=await saveRoomWidth(33);
+   assert.deepEqual([layoutSave.baseRevision,layoutSave.revision],[displayed+1,displayed+2]);
+   for(const form of ['schedule','enabled','refreshInterval']){
+    const [res]=await Promise.all([
+     manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&['configuration','refreshInterval'].includes(r.request().postDataJSON()?.op)),
+     m.locator('[data-sr-form='+form+'] button:not([type=button])').click()
+    ]);
+    await managerIdle();
+    assert.equal(res.request().postDataJSON().expectedRevision,displayed);
+    assert.deepEqual([res.status(),(await res.json()).code],[409,'SR_CONFLICT']);
+    assert.match(await m.locator('[data-sr-error]').textContent(),/새로고침/);
+   }
+   assert.equal(await label.inputValue(),'첫 관리자 초안');
+   assert.equal(await refreshForm.locator('select').inputValue(),'120');
+   assert.equal(await m.locator('[name=enabled]').isChecked(),false);
+   const stored=(await api('settings')).data;
+   assert.equal(JSON.parse(stored.schedules[0].definitions)[0].label,'두 번째 관리자 시정');
+   assert.deepEqual([stored.enabled,stored.refreshSeconds,stored.layout.cols],[true,60,33]);
+  });
+  await manager.close();
+ });
+ await step('removed seat QR displays the server message without retry',async()=>{
+  const student=await ctx.newPage();let requests=0;
+  student.on('request',r=>{if(r.url().endsWith('/api/studyroom')&&r.method()==='POST')requests++;});
+  await student.goto(url+'/studyroom-student.html?seat=96');
+  await student.locator('[name=grade]').selectOption('3');
+  await student.locator('[name=classNum]').selectOption('01');await student.locator('[name=number]').selectOption('01');
+  await student.locator('#student-form button').click();
+  await student.getByText('없는 좌석입니다. 교사에게 확인하세요.',{exact:true}).waitFor();
+  assert.equal(requests,1);await student.close();
  });
  await step('all browser windows can close before the server-side scheduled archive runs',async()=>{
   await ctx.close();const worker=await h.mf.getWorker();await worker.scheduled({scheduledTime:new Date(now.date+'T23:59:01+09:00'),cron:'* * * * *'});assert.equal((await h.sql('SELECT count(*) n FROM sr_archives')).results[0].n,1);assert.equal((await h.sql("SELECT count(*) n FROM sr_sessions WHERE status='closed'")).results[0].n,1);assert.equal((await h.sql('SELECT count(*) n FROM sr_attendance')).results[0].n,4);

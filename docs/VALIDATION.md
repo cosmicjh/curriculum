@@ -358,3 +358,37 @@ Windows 기본 Chromium에서는 수정 전 Escape 직후의 초점 단언을 �
 - 결과 엑셀과 시수 JSON에서 각 공강 분반과 짝인 2학점 분반의 인원·정원이 일치하는지 확인한다. 엑셀의 분반 명단과 검증·통계·설정 요약은 동일 학생 구성, 편차 제외, 옵션 상태를 확인한다. [승인 설계](design/section-assignment-coupled-follow.md)
 - Windows Node.js 24.22.1과 Edge에서 시수배당 변경을 포함해 `test:all`의 구성 명령 14개를 직접 실행했다. 모두 종료 코드 0으로 374건이 통과했다. Wrangler 자식에는 시험 전용 빈 환경 파일을 전달했다. 명령별 결과와 화면 캡처는 `test-results/coupled-follow-verification/worker-report.md`에 있다.
 - B1 결합 감사 회귀 시험 `2+1 결합 감사는 빈 짝과 학생이 있는 짝 모두 3학점 시간블록을 요구한다`는 학생이 있는 분반과 빈 짝을 포함한 모든 결합 링크의 시간블록이 3학점을 수용하는지 검증한다.
+
+## 2026-12-17 스터디룸 좌석 배치 편집 검증 결과
+
+Windows, Node.js 24.22.1, 로컬 Miniflare와 가상 자료로 검증했다. 승인 설계에 따라 `tests/fixtures/ui-baseline.json`에서 `assets/studyroom.css`의 LF 정규화 SHA-256 한 줄만 갱신했다.
+
+| 명령 | 종료 코드 | 통과 | 실패 |
+|---|---:|---:|---:|
+| `node --test --test-concurrency=1 tests/studyroom.test.mjs tests/studyroom-load.test.mjs tests/studyroom-qr.test.mjs tests/studyroom-layout.test.mjs tests/ui.test.mjs` | 0 | 42 | 0 |
+| `node tests/studyroom-browser.mjs` | 0 | 15 | 0 |
+| `git diff --check` | 0 | 오류 없음 | 0 |
+
+99석 시드 좌표와 320px 표시, 배치 검증·권한·점유 보호·동시 쓰기, 99명 동시 제출, 990건 요청, 내보내기 해시, 편집과 충돌 시 초안 보존, 삭제된 번호의 QR 오류 표시를 확인했다. 전체 `test:all`은 PR CI 확인 대상으로 남겼으며 독립 검토와 운영 배포는 수행하지 않았다.
+
+## 2026-12-17 스터디룸 좌석 배치 독립 검토 후 수정 검증
+
+로컬 Miniflare와 가상 자료로 현재·지난 회차의 취소 기록 복원, 연속 가드 충돌 4회 후 저장과 재시도 소진 시 무변경, 배치 재조회, 배치 미준비 오류 및 관리자·학생 검증 문구를 확인했다. 두 관리자 브라우저 세션에서 다른 관리자의 시정 저장 후 배치를 저장해도 기존 세 설정 폼은 409로 거부되며 입력값과 먼저 저장한 시정이 유지됐다. CSS와 기준 해시는 변경하지 않았다.
+
+| 명령 | 종료 코드 | 통과 | 실패 |
+|---|---:|---:|---:|
+| `node --test --test-concurrency=1 tests/studyroom.test.mjs tests/studyroom-load.test.mjs tests/studyroom-layout.test.mjs tests/ui.test.mjs` | 0 | 45 | 0 |
+| `node tests/studyroom-browser.mjs` | 0 | 16 | 0 |
+| `git diff --check` | 0 | 오류 없음 | 0 |
+
+전체 `test:all`은 PR CI 확인 대상으로 남겼다. 원격 D1과 운영 배포는 검증하지 않았다.
+
+## 2026-12-17 스터디룸 좌석 배치 재검토 후 수정 검증
+
+관리자가 혼자 배치와 시정을 연이어 저장하면 성공했다. 다른 관리자가 먼저 시정을 변경한 경우에는 배치 저장 후에도 세 설정 폼이 이전 리비전을 유지해 409로 거부됐다. 출석 행과 배치가 어긋나면 같은 회차의 활성 출석과 배치를 한 번에 다시 읽어 함께 교체하는 동작을 확인했다.
+
+| 명령 | 종료 코드 | 통과 | 실패 |
+|---|---:|---:|---:|
+| `node --test --test-concurrency=1 tests/studyroom-layout.test.mjs tests/studyroom.test.mjs` | 0 | 40 | 0 |
+| `node tests/studyroom-browser.mjs` | 0 | 17 | 0 |
+| `git diff --check` | 0 | 오류 없음 | 0 |
