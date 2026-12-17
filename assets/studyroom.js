@@ -391,7 +391,6 @@ export function mountStudyroom(root,{request,admin=false}){
  let editor,displayedSettings;
  async function saveSettings(op,args){
   await api(op,{...args,expectedRevision:displayedSettings.revision});
-  // Only our own guarded form write advances this snapshot by exactly one.
   displayedSettings.revision++;
   if(op==='configuration')displayedSettings.enabled=args.enabled;
   await refresh();
@@ -401,6 +400,7 @@ export function mountStudyroom(root,{request,admin=false}){
    editor.panel.inert=true;
    try{
     const data=await api(args?'saveLayout':'settings',args);
+    if(args&&displayedSettings.revision===data.baseRevision)displayedSettings.revision=data.revision;
     editor.reset(data);
     if(args)editor.panel.querySelector('[role=status]').textContent='배치를 저장했습니다.';
    }catch(e){editor.fail(e);return;}

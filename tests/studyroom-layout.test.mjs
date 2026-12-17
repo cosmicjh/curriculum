@@ -111,14 +111,28 @@ test('layout retries repeated guard conflicts, bounded exhaustion is atomic',asy
  assert.equal(saved.headers.get('X-Test-Studyroom-Commits'),'5');
 });
 
-test('dashboard rereads the latest layout once when attendance includes newly added seats',async()=>{
- const status={layoutVersion:1,layout:JSON.stringify({...room,seats:[first]})};
- let reads=0;
- const db={first:async()=>{reads++;return {layoutVersion:2,layout:JSON.stringify(room)};}};
- assert.equal((await dashboardLayout(db,status,[{seat:'01'}])).layoutVersion,1);
- assert.equal(reads,0);
- assert.deepEqual(await dashboardLayout(db,status,[{seat:'02'},{seat:'03'}]),{layoutVersion:2,layout:room});
- assert.equal(reads,1);
+test('dashboard rereads layout and active rows together after a seat disappears again',async()=>{
+ const initial={...room,seats:[first]},status={layoutVersion:1,layout:JSON.stringify(initial)};
+ let batches=0,rows=[{seat:'01'}];
+ const db={
+  all:async()=>rows,
+  prepare:(sql,...args)=>({sql,args}),
+  async batch(statements){
+   batches++;
+   assert.equal(statements.length,2);
+   assert.match(statements[0].sql,/sr_layouts/);
+   assert.match(statements[1].sql,/sr_attendance.*state='active'/);
+   assert.deepEqual(statements[1].args,['current']);
+   return [{results:[{...status,layoutVersion:3}]},{results:[{seat:'01'}]}];
+  }
+ };
+ assert.deepEqual(await dashboardLayout(db,status,'current'),{layoutVersion:1,layout:initial,rows});
+ assert.equal(batches,0);
+ rows=[{seat:'01'},{seat:'02'}];
+ const fresh=await dashboardLayout(db,status,'current');
+ assert.deepEqual(fresh,{layoutVersion:3,layout:initial,rows:[{seat:'01'}]});
+ assert(fresh.rows.every(r=>fresh.layout.seats.some(s=>s.id===r.seat)));
+ assert.equal(batches,1);
 });
 
 test('empty layout table gives a clear error without writing attendance or a layout',async t=>{

@@ -96,16 +96,19 @@ async function student(db,ctx,req,submit){
   }
  }
 }
-export async function dashboardLayout(db,status,rows){
- const data=layoutData(status),ids=new Set(data.layout.seats.map(s=>s.id));
- if(rows.some(r=>!ids.has(r.seat)))return layoutData(await layoutState(db));
- return data;
+export async function dashboardLayout(db,status,sessionId){
+ const data=layoutData(status);
+ if(!sessionId)return {...data,rows:[]};
+ const sql="SELECT * FROM sr_attendance WHERE session_id=? AND state='active' ORDER BY student_number";
+ const rows=await db.all(sql,sessionId),ids=new Set(data.layout.seats.map(s=>s.id));
+ if(rows.every(r=>ids.has(r.seat)))return {...data,rows};
+ const [latest,active]=await db.batch([db.prepare(layoutStateSQL),db.prepare(sql,sessionId)]);
+ return {...layoutData(requireLayout(latest.results[0])),rows:active.results};
 }
 async function dashboard(db,ctx,env){
  const now=iso(),[st,rules,policy]=await db.batch([db.prepare(layoutStateSQL),currentRule(db,ctx,now),policyQuery(db,ctx)]);
  const status=requireLayout(st.results[0]),current=D.currentSession(rules.results,ctx,now);
- const rows=current?await db.all("SELECT * FROM sr_attendance WHERE session_id=? AND state='active' ORDER BY student_number",current.id):[];
- return {...await dashboardLayout(db,status,rows),revision:status.revision,...policyData(policy.results[0]),current,rows,serverAt:now,lastRunAt:status.last_run_at,lastError:status.last_error,cronEnabled:env.STUDYROOM_CRON_ENABLED==='true',testLabel:env.STUDYROOM_TEST_MODE==='true'?'가상 검증':'',term:ctx.term,academicYear:ctx.settings.academicYear};
+ return {...await dashboardLayout(db,status,current?.id),revision:status.revision,...policyData(policy.results[0]),current,serverAt:now,lastRunAt:status.last_run_at,lastError:status.last_error,cronEnabled:env.STUDYROOM_CRON_ENABLED==='true',testLabel:env.STUDYROOM_TEST_MODE==='true'?'가상 검증':'',term:ctx.term,academicYear:ctx.settings.academicYear};
 }
 async function students(db,ctx,req){
  const search=String(req.search||'').trim().slice(0,80),q='%'+search+'%';
@@ -192,7 +195,7 @@ async function saveLayout(db,ctx,req,session){
     db.prepare('INSERT INTO sr_layouts(id,version,layout,created_at,actor) VALUES(?,?,?,?,?)',uid(),version,JSON.stringify(layout),at,actor),
     event(db,{action:'layout',actor,at,record:{version}})
    ]);
-   return {layoutVersion:version,layout};
+   return {layoutVersion:version,layout,baseRevision:st.revision,revision:st.revision+1};
   }catch(error){
    if(!matchesD1(error,/sr_revision_conflict/))throw error;
    if(attempt>=6)A.fail(409,'LAYOUT_BUSY','접속이 많아 배치를 저장하지 못했습니다. 다시 저장하세요.');

@@ -612,8 +612,35 @@ try{
    await panel.locator('[data-reload]').click();await managerIdle();
    assert.equal(await cols.inputValue(),'32');
   });
+  async function saveRoomWidth(cols){
+   await m.locator('.sr-layout [name=cols]').fill(String(cols));
+   const [response]=await Promise.all([
+    manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='saveLayout'),
+    m.locator('[data-save]').click()
+   ]);
+   await managerIdle();
+   assert.equal(response.status(),200);
+   assert.equal(await m.locator('.sr-layout [data-dirty]').textContent(),'');
+   return (await response.json()).data;
+  }
+  await step('one admin can save a schedule immediately after saving the layout',async()=>{
+   await m.locator('[data-view=settings]').click();await managerIdle();
+   const displayed=await rev();
+   await m.locator('.sr-rule [name=label]').fill('단독 관리자 시정');
+   const saved=await saveRoomWidth(34);
+   assert.deepEqual([saved.baseRevision,saved.revision],[displayed,displayed+1]);
+   const [res]=await Promise.all([
+    manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='configuration'),
+    m.locator('[data-sr-form=schedule] button.primary').click()
+   ]);
+   await managerIdle();
+   assert.equal(res.request().postDataJSON().expectedRevision,saved.revision);
+   assert.equal(res.status(),200);
+   assert.equal(JSON.parse((await api('settings')).data.schedules[0].definitions)[0].label,'단독 관리자 시정');
+  });
   await step('layout save cannot silently rebase a stale schedule from another admin',async()=>{
    await m.locator('[data-view=settings]').click();await managerIdle();
+   const displayed=await rev();
    const label=m.locator('.sr-rule [name=label]');
    await label.fill('첫 관리자 초안');
    await refreshForm.locator('select').selectOption('120');
@@ -634,17 +661,18 @@ try{
      other.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='configuration'),
      second.locator('[data-sr-form=schedule] button.primary').click()
     ]);
+    assert.equal(saved.request().postDataJSON().expectedRevision,displayed);
     assert.equal(saved.status(),200);
    }finally{await otherContext.close();}
-   await m.locator('.sr-layout [name=cols]').fill('33');
-   await m.locator('[data-save]').click();await managerIdle();
-   assert.equal(await m.locator('.sr-layout [data-dirty]').textContent(),'');
+   const layoutSave=await saveRoomWidth(33);
+   assert.deepEqual([layoutSave.baseRevision,layoutSave.revision],[displayed+1,displayed+2]);
    for(const form of ['schedule','enabled','refreshInterval']){
     const [res]=await Promise.all([
      manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&['configuration','refreshInterval'].includes(r.request().postDataJSON()?.op)),
      m.locator('[data-sr-form='+form+'] button:not([type=button])').click()
     ]);
     await managerIdle();
+    assert.equal(res.request().postDataJSON().expectedRevision,displayed);
     assert.deepEqual([res.status(),(await res.json()).code],[409,'SR_CONFLICT']);
     assert.match(await m.locator('[data-sr-error]').textContent(),/새로고침/);
    }

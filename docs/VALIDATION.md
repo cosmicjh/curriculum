@@ -382,3 +382,13 @@ Windows, Node.js 24.22.1, 로컬 Miniflare와 가상 자료로 검증했다. 승
 | `git diff --check` | 0 | 오류 없음 | 0 |
 
 전체 `test:all`은 PR CI 확인 대상으로 남겼다. 원격 D1과 운영 배포는 검증하지 않았다.
+
+## 2026-12-17 스터디룸 좌석 배치 재검토 후 수정 검증
+
+관리자가 혼자 배치와 시정을 연이어 저장하면 성공했다. 다른 관리자가 먼저 시정을 변경한 경우에는 배치 저장 후에도 세 설정 폼이 이전 리비전을 유지해 409로 거부됐다. 출석 행과 배치가 어긋나면 같은 회차의 활성 출석과 배치를 한 번에 다시 읽어 함께 교체하는 동작을 확인했다.
+
+| 명령 | 종료 코드 | 통과 | 실패 |
+|---|---:|---:|---:|
+| `node --test --test-concurrency=1 tests/studyroom-layout.test.mjs tests/studyroom.test.mjs` | 0 | 40 | 0 |
+| `node tests/studyroom-browser.mjs` | 0 | 17 | 0 |
+| `git diff --check` | 0 | 오류 없음 | 0 |
