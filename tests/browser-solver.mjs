@@ -50,6 +50,78 @@ try{
   assert.equal(await coupledCount.innerText(),'0개');
   assert.equal(await page.locator('#preset').inputValue(),'normal');
   const defaultWorkers=await page.locator('#workers').inputValue();
+  const saveSettings=page.locator('#save-settings'),loadSettings=page.locator('#load-settings');
+  const serverStatus=page.locator('#server-status'),preset=page.locator('#preset'),conflict=page.locator('#settings-conflict');
+  const readSettings=async()=>(await h.api('solverSettings',{term:model.source.term},admin.cookie)).data;
+  const changeServer=async settings=>{
+    const {revision}=await readSettings();
+    const r=await h.api('saveSolverSettings',{term:model.source.term,expectedRevision:revision,settings},admin.cookie);
+    assert.equal(r.status,200);
+  };
+  const reopen=async()=>{
+    await page.reload();await page.locator('#run:enabled').waitFor();
+  };
+  assert.equal(await serverStatus.innerText(),'서버에 저장된 설정 없음');
+  await preset.selectOption('fast');
+  assert.equal(await serverStatus.innerText(),'저장 안 된 변경 있음');
+  await saveSettings.click();await page.locator('#save-settings:enabled').waitFor();
+  assert.match(await serverStatus.innerText(),/^서버 저장 /);
+  const fast=(await readSettings()).settings;
+  assert.deepEqual(fast.limits,[120,60,30]);assert(!Object.hasOwn(fast,'workers'));
+  await page.evaluate(()=>sessionStorage.removeItem('timetable.solver.settings:2027-1'));
+  await reopen();
+  assert.equal(await preset.inputValue(),'fast');
+  await page.locator('#advanced summary').click();
+  await page.locator('#workers').fill('2');
+  assert.match(await serverStatus.innerText(),/^서버 저장 /);
+  await preset.selectOption('normal');
+  await loadSettings.click();await page.locator('#load-settings:enabled').waitFor();
+  assert.equal(await preset.inputValue(),'fast');assert.equal(await page.locator('#workers').inputValue(),'2');
+  await page.locator('#workers').fill(defaultWorkers);
+  await preset.selectOption('normal');
+  // An unsaved draft equal to the defaults must survive failed and incompatible reads.
+  const draftSettings=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('timetable.solver.settings:2027-1')));
+  const originalDraft=await draftSettings();
+  assert.equal(originalDraft.changed,true);assert.equal(originalDraft.revision,1);
+  await page.route('**/api/solverSettings',route=>route.fulfill({status:503,json:{ok:false,error:'설정 조회 실패'}}),{times:1});
+  await reopen();
+  assert.match(await serverStatus.innerText(),/저장 안 된 변경 있음.*설정 조회 실패/);
+  await changeServer({...fast,options:{...fast.options,buja:['없는교사']}});
+  await page.locator('#reload').click();await page.locator('#run:enabled').waitFor();
+  assert.deepEqual(await draftSettings(),originalDraft);
+  assert.match(await serverStatus.innerText(),/저장 안 된 변경 있음.*현재 배당과 맞지 않습니다/);
+  await changeServer({...fast,limits:[3600,1200,300]});
+  await page.locator('#reload').click();await page.locator('#run:enabled').waitFor();
+  assert.deepEqual(await draftSettings(),originalDraft);
+
+  // Expire the actual admin cookie before saving and restore the draft on login.
+  await page.context().clearCookies();
+  await saveSettings.click();await page.locator('#login:visible').waitFor();
+  assert(await page.locator('#workspace').isHidden());assert(await conflict.isHidden());
+  assert.deepEqual(await draftSettings(),originalDraft);
+  await page.locator('#password').fill('1234');await page.locator('#login button').click();
+  await page.locator('#run:enabled').waitFor();
+  assert.equal(await preset.inputValue(),'normal');
+  assert.equal(await serverStatus.innerText(),'저장 안 된 변경 있음');
+  await resizeViewport(page,{width:390,height:844});
+  await saveSettings.click();await conflict.waitFor();
+  assert(await saveSettings.isDisabled()&&await loadSettings.isDisabled());
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert(await conflict.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await conflict.getByText('서버 설정 불러오기').click();await page.locator('#load-settings:enabled').waitFor();
+  assert.equal(await preset.inputValue(),'thorough');
+  await changeServer(fast);
+  await preset.selectOption('normal');
+  await saveSettings.click();await conflict.getByText('덮어쓰기').click();await page.locator('#save-settings:enabled').waitFor();
+  assert.deepEqual((await readSettings()).settings.limits,[1800,600,120]);
+  assert.match(await serverStatus.innerText(),/^서버 저장 /);
+  await changeServer({...fast,options:{...fast.options,buja:['없는교사']}});
+  await reopen();
+  assert.equal(await preset.inputValue(),'normal');
+  assert.match(await serverStatus.innerText(),/현재 배당과 맞지 않습니다/);
+  await saveSettings.click();await page.locator('#save-settings:enabled').waitFor();
+  assert.match(await serverStatus.innerText(),/^서버 저장 /);
+  await resizeViewport(page,{width:1440,height:960});
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
   assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),12);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
@@ -59,7 +131,10 @@ try{
   await required.click();
   assert(await panels.getByText('2+1 결합 분반 시간 분리',{exact:true}).isVisible());
   await required.click();
-  assert.match(await page.locator('#summary-weights').innerText(),/일별 시수 약함 \(1\)/);
+  assert.match(await page.locator('#summary-weights').innerText(),/하루 5시간 이상 약함 \(1\)/);
+  await page.locator('#summary-weights').click();
+  assert.equal(await page.locator('#over4-help').innerText(),'5시간 이상인 날 수 1·2·3·4·5일에 1·2·4·8·16점입니다.');
+  await page.locator('#summary-weights').click();
   await roles.focus();await page.keyboard.press('Enter');await page.locator('#buja-search').fill('가상');
   await page.locator('input[name="buja"]').check();
   assert.equal(await page.locator('#summary-roles').innerText(),'부장 1명 · 강사 1명');
@@ -179,7 +254,7 @@ try{
     new MutationObserver(()=>{if(progress.textContent.includes('번째 확인'))progress.dataset.causeProgress=progress.textContent;})
       .observe(progress,{childList:true});
     document.getElementById('cause-find').click();
-    return ['run','reload','rule-leadFridayFirst','cause-find','cause-seconds'].every(id=>document.getElementById(id).disabled)
+    return ['run','reload','save-settings','load-settings','rule-leadFridayFirst','cause-find','cause-seconds'].every(id=>document.getElementById(id).disabled)
       &&!document.getElementById('cancel').disabled;
   }),true);
   await causeResults.waitFor({timeout:60000});
@@ -376,6 +451,6 @@ try{
     await context.addCookies(session.cookie.split('; ').filter(Boolean).map(value=>{const i=value.indexOf('=');return {name:value.slice(0,i),value:value.slice(i+1),domain:'127.0.0.1',path:'/',secure:true,httpOnly:true,sameSite:'Strict'};}));
     const other=await context.newPage();await other.goto(base+'/solver.html');await other.locator('#login:visible').waitFor();assert(await other.locator('#workspace').isHidden());assert(await other.locator('#run').isDisabled());await context.close();
   }
-  assert(requests.every(p=>['adminBootstrap','courseWorkspace','passwordParameters','login','logout'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
-  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, read, live diagnosis and cause search, stale worker callbacks, WASM solve/check, exact teacher day hours and day toggles at 390px, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
+  assert(requests.every(p=>['adminBootstrap','courseWorkspace','solverSettings','saveSolverSettings','passwordParameters','login','logout'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
+  console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, settings save/load and conflicts, live diagnosis and cause search, stale worker callbacks, WASM solve/check, exact teacher day hours and day toggles at 390px, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
 }finally{await browser?.close();await h.close();}

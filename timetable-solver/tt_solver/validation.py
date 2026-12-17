@@ -2,7 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 import json
-from .calendar import GRID, CELLS, DAYS, RT, DAILY_MAX, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults, ineligible_split_subjects
+from .calendar import GRID, CELLS, DAYS, RT, FIRST_LAST, first_last_periods, periods_by_day, calendar_cells, parameter_defaults, ineligible_split_subjects
 
 POLICY_RULE_IDS = (
     'leadFridayFirst', 'teacherAvailability', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
@@ -21,15 +21,12 @@ DEFAULT_OPTIONS = {
 
 
 def score_bounds(weights, hours, options=None):
-    # The step cost of lunches and runs is capped at 16, even with more runs.
     options = options or {}
-    daily_max = options.get('dailyMax', DAILY_MAX)
     periods = first_last_periods(periods_by_day(calendar_cells(options)), options.get('firstLastDays', FIRST_LAST))
     span = sum(max(minimum, len(days)-minimum) for _,days,_,(minimum,_) in periods)
-    a = abs(int(weights.get('over4', 1))) * (hours + sum(daily_max))
-    b = abs(int(weights.get('firstlast', 1))) * span
-    c = 16 * (abs(int(weights.get('lunch', 1))) + abs(int(weights.get('run3', 1))))
-    return -a-b-c, a+b+c
+    bound = abs(int(weights.get('firstlast', 1))) * span
+    bound += 16 * sum(abs(int(weights.get(key, 1))) for key in ('over4', 'lunch', 'run3'))
+    return -bound, bound
 
 
 def validate(model, overrides=None, limits=(1800, 600, 120)):

@@ -340,12 +340,17 @@ def discomfort_terms(cm, occ, teachers, weights, teacher_hours, *, rules=None, o
     pen={}
     for t in teachers:
         terms=[]
-        # (A) 하루 시수 점수: 각 요일 (그날 수업시수 − 그날 최대허용시수). 최대보다 1시간 적을 때마다 -1점.
-        #     예: 수요일(최대3) 2시간=-1, 1시간=-2, 0시간=-3.  (수업이 많을수록 0에 가까움)
+        busy_days = []
         for d in range(5):
-            cnt=[occ[(t,d,rt)] for rt in real_by_day[d] if (t,d,rt) in occ]
-            n=cm.NewIntVar(0,8,f'n_{t}_{d}'); cm.Add(n==(sum(cnt) if cnt else 0))
-            terms.append(w('over4')*(n - options.get('dailyMax', DAILY_MAX)[d]))
+            daily = [occ[t,d,rt] for rt in real_by_day[d] if (t,d,rt) in occ]
+            if len(daily) < 5:
+                continue
+            n = sum(daily)
+            busy = cm.NewBoolVar(f'over4_{t}_{d}')
+            cm.Add(n >= 5).OnlyEnforceIf(busy)
+            cm.Add(n <= 4).OnlyEnforceIf(busy.Not())
+            busy_days.append(busy)
+        terms.append(_step_cost(cm, busy_days, f'over4_{t}', w('over4')))
         for _, days, rt, (minimum,_) in first_last_periods(by_day, options.get('firstLastDays', FIRST_LAST)):
             occupied = [occ[t,d,rt] for d in days if (t,d,rt) in occ]
             if occupied:

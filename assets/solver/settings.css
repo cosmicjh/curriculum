@@ -170,3 +170,12 @@
     justify-self: start;
   }
 }
+
+#server-status {
+  overflow-wrap: anywhere;
+}
+
+#settings-conflict {
+  max-width: min(460px, calc(100vw - 32px));
+  word-break: keep-all;
+}

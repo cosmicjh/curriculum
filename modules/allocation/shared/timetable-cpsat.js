@@ -16,9 +16,9 @@ function chains(n,joinLunch){
   for(let i=1;i<=8;i++)extend([i]);return result;
 }
 export function scoreBounds(weights={},hours=0,options={}){
-  const dailyMax=options.dailyMax??DAILY_MAX, firstLast=options.firstLastDays??FIRST_LAST;
+  const firstLast=options.firstLastDays??FIRST_LAST;
   const firstLastSpan=firstLastPeriods(calendarDays(options.calendar),firstLast).reduce((n,[,days,,[min]])=>n+Math.max(min,days.length-min),0);
-  const a=Math.abs(weights.over4??1)*(hours+dailyMax.reduce((a,b)=>a+b,0))+Math.abs(weights.firstlast??1)*firstLastSpan+16*(Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
+  const a=Math.abs(weights.firstlast??1)*firstLastSpan+16*(Math.abs(weights.over4??1)+Math.abs(weights.lunch??1)+Math.abs(weights.run3??1));
   return [-a,a];
 }
 
@@ -161,8 +161,15 @@ export function discomfortTerms(b,occ,teachers,weights={},hours={},rules={}){
   const runs3=chains(3,rules.lunchBreak===false);
   const and=(v,xs)=>{cm.addBoolAnd(xs).onlyEnforceIf(v);cm.addBoolOr(xs.map(x=>x.not())).onlyEnforceIf(v.not());};
   for(const t of teachers){
-    const terms=[];
-    for(let d=0;d<5;d++){const cnt=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean),n=cm.newIntVar(0,8,`n_${t}_${d}`);cm.add(n.eq(E.sum(cnt)));terms.push(n.minus((options.dailyMax??DAILY_MAX)[d]).times(w('over4')));}
+    const terms=[],busyDays=[];
+    for(let d=0;d<5;d++){
+      const daily=REAL[d].map(rt=>get(occ,t,d,rt)).filter(Boolean);
+      if(daily.length<5)continue;
+      const n=E.from(E.sum(daily)),busy=cm.newBoolVar(`over4_${t}_${d}`);
+      cm.add(n.ge(5)).onlyEnforceIf(busy);cm.add(n.le(4)).onlyEnforceIf(busy.not());
+      busyDays.push(busy);
+    }
+    terms.push(stepCost(cm,busyDays,`over4_${t}`,w('over4'),api));
     for(const [,ds,rt,[min]] of firstLastPeriods(byDay,options.firstLastDays??FIRST_LAST)){const xs=ds.map(d=>get(occ,t,d,rt)).filter(Boolean);if(xs.length)terms.push(E.from(E.sum(xs)).minus(min).times(w('firstlast')));}
     const lunches=[];
     for(let d=0;d<5;d++){

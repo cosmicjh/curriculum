@@ -49,6 +49,7 @@ let model=null,result=null,saved=null,warm=null,worker=null,wake=null,loading=fa
 let causeInput=null,findingCause=false,loggingOut=false;
 let summaryModel=null,exportIssues={errors:[],warnings:[]},issueCounts={errors:0,warnings:0};
 const drafts=new Map();
+let settingsBaseline='',settingsRevision=0,serverStatus='',settingsError='';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function buildSettingsPanels(){
   for(const {id,name} of RULE_CATEGORIES){
@@ -241,6 +242,90 @@ function presetSummary(){
   const times=timeIds.map(k=>Number($(k).value));$('preset').value=Object.keys(presets).find(k=>presets[k].every((n,i)=>n===times[i]))??'custom';
   $('preset-summary').textContent=`0단계 ${times[0]}초 → 1단계 ${times[1]}초 → 2단계 ${times[2]}초 → 2.5단계 ${times[3]}초`;
 }
+function sharedSettings({options,limits}=readRunSettings(document)){
+  return {options,limits};
+}
+const hasChanges=value=>JSON.stringify(sharedSettings(value))!==settingsBaseline;
+function settingsStatus(value,error=settingsError){
+  const changed=hasChanges(value);
+  $('server-status').textContent=[changed?'저장 안 된 변경 있음':'',error].filter(Boolean).join(' · ')||serverStatus;
+  return changed;
+}
+function rememberServer(record){
+  settingsError='';
+  settingsRevision=record?.revision??0;
+  settingsBaseline=JSON.stringify(sharedSettings());
+  serverStatus=record?'서버 저장 '+new Date(record.savedAt).toLocaleString('sv-SE').slice(5,16):'서버에 저장된 설정 없음';
+}
+function applyServer(record){
+  const {options,limits}=record.settings;
+  const checked=validateModel(model,options,limits);
+  if(checked.errors.length)throw Error('서버 설정이 현재 배당과 맞지 않습니다. '+checked.errors[0]);
+  apply(checked.options);
+  limits.forEach((n,i)=>$('limit'+(i+1)).value=n);
+  presetSummary();
+}
+function conflictChoice(){
+  const dialog=$('settings-conflict');
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue),{once:true});
+    dialog.showModal();
+  });
+}
+async function syncSettings(save){
+  const id=loadId,term=model.source.term;
+  let synced=false;
+  loading=true;update();
+  $('server-status').textContent=save?'저장 중…':'불러오는 중…';
+  try{
+    const settings=sharedSettings();
+    if(save){
+      const {errors}=validateModel(model,settings.options,settings.limits);
+      if(errors.length)throw Error(errors[0]);
+    }
+    let expectedRevision=settingsRevision;
+    while(id===loadId){
+      if(save){
+        try{
+          const record=await TTApi.request('saveSolverSettings',{term,settings,expectedRevision});
+          if(id!==loadId)return;
+          rememberServer(record);
+          break;
+        }catch(error){
+          if(error.code!=='SETTINGS_CHANGED'||id!==loadId)throw error;
+        }
+      }
+      const latest=await TTApi.request('solverSettings',{term});
+      if(id!==loadId)return;
+      if(loggingOut){settingsStatus(settings);return;}
+      if(!latest)throw Error('서버에 저장된 설정 없음');
+      if(save){
+        const choice=await conflictChoice();
+        if(id!==loadId)return;
+        if(choice==='cancel'){settingsStatus(settings);return;}
+        if(choice==='overwrite'){expectedRevision=latest.revision;continue;}
+      }
+      applyServer(latest);
+      rememberServer(latest);
+      checkSettings();
+      break;
+    }
+    synced=true;
+  }catch(error){
+    if(id!==loadId)return;
+    if(error.code==='AUTH_REQUIRED'){
+      loading=false;persist();
+      showLogin('관리자 로그인이 필요합니다.');
+      return;
+    }
+    settingsStatus(undefined,error.message);
+  }finally{
+    if(id===loadId){loading=false;if(synced)persist();update();}
+  }
+}
+$('save-settings').onclick=()=>syncSettings(true);
+$('load-settings').onclick=()=>syncSettings(false);
 function persist(){
   if(!model||loading)return;
   const pending={
@@ -248,6 +333,8 @@ function persist(){
     teachers:teacherRowsInSettings(document).filter(row=>!row.teacher).map(row=>row.cells),
   };
   const value={...readRunSettings(document),pending};
+  value.changed=settingsStatus(value);
+  value.revision=settingsRevision;
   drafts.set(model.source.term,value);
   try{sessionStorage.setItem('timetable.solver.settings:'+model.source.term,JSON.stringify(value));$('draft-status').textContent='설정을 이 탭에 보관했습니다.';}
   catch{$('draft-status').textContent='설정은 메모리에만 유지됩니다. 새로고침하면 사라질 수 있습니다.';}
@@ -264,28 +351,32 @@ function restorePendingRows(pending){
   }
   updateTeacherChoices();
 }
-function restoreDraft(){
+function restoreDraft(hasServerSettings){
   let draft=drafts.get(model.source.term);
-  try{draft=JSON.parse(sessionStorage.getItem('timetable.solver.settings:'+model.source.term))??draft;}catch{}
+  try{draft??=JSON.parse(sessionStorage.getItem('timetable.solver.settings:'+model.source.term));}catch{}
   if(draft?.options&&typeof draft.options==='object'&&!Array.isArray(draft.options)){
     const validTime=n=>typeof n==='number'&&n>=0&&n<=86400;
-    const {options:{startLimit:defaultStart},limits:defaultLimits,workers:defaultWorkers}=readRunSettings(document);
+    const [defaultStart,...defaultLimits]=presets.normal,defaultWorkers=formNumber($('workers'));
     const startLimit=validTime(draft.options.startLimit)?draft.options.startLimit:defaultStart;
     const limits=defaultLimits.map((n,i)=>validTime(draft.limits?.[i])?draft.limits[i]:n);
     const workers=Number.isInteger(draft.workers)&&draft.workers>=1&&draft.workers<=32?draft.workers:defaultWorkers;
+    $('workers').value=workers;
+    if(hasServerSettings&&draft.changed===false){
+      restorePendingRows(draft.pending);
+      return;
+    }
     const checked=validateModel(model,{...draft.options,startLimit},limits,{draft:true});
     if(!checked.errors.length){
       apply(checked.options);
       limits.forEach((n,i)=>$('limit'+(i+1)).value=n);
-      $('workers').value=workers;
       $('draft-status').textContent='보관한 설정을 복원했습니다.';
       if(startLimit!==draft.options.startLimit||workers!==draft.workers||limits.some((n,i)=>n!==draft.limits?.[i])){
         $('draft-status').textContent+=' 잘못된 고급 입력은 기본값으로 바꿨습니다.';
       }
-    }else $('draft-status').textContent='이전 설정이 현재 배당과 다릅니다. 현재 배당의 기본값을 표시합니다.';
+    }else $('draft-status').textContent='이전 초안이 현재 배당과 달라 복원하지 못했습니다.';
     restorePendingRows(draft.pending);
+    if(!checked.errors.length)return draft;
   }
-  presetSummary();
 }
 function warmSummary(){
   if(!warm){$('warm-summary').innerHTML='시작점이 없으면 수십 분 이상 걸릴 수 있습니다. 처음부터 계산할 때는 <a href="https://github.com/cosmicjh/course-allocation/tree/main/timetable-solver" target="_blank" rel="noopener">로컬 솔버</a>도 사용할 수 있습니다.';return;}
@@ -298,6 +389,7 @@ async function load(){
   resetExecution();
   persist();
   const id=++loadId;loading=true;model=null;result=null;saved=null;warm=null;++fileId;fileReading=false;
+  $('server-status').textContent='';$('draft-status').textContent='';
   summaryModel=null;$('allocation-stats').replaceChildren();renderDiagnosis([]);
   $('result-section').hidden=true;$('warm-file').value='';$('warm-run').value='';$('validation').textContent='확정 배당을 읽고 있습니다.';$('issues').replaceChildren();
   const platform=$('solver-platform-term');platform.hidden=true;update();
@@ -318,8 +410,32 @@ async function load(){
     platform.hidden=term===admin.store.term;
     renderStats();
     if(exported.errors.length)return;
-    model=exported.model;apply({...DEFAULT_OPTIONS,...model.options,buja:model.buja,gangsa:model.gangsa});
-    timeIds.forEach((k,i)=>$(k).value=presets.normal[i]);$('workers').value=Math.min(navigator.deviceMemory<8?4:8,navigator.hardwareConcurrency||4);restoreDraft();checkSettings();
+    model=exported.model;
+    timeIds.forEach((k,i)=>$(k).value=presets.normal[i]);
+    $('workers').value=Math.min(navigator.deviceMemory<8?4:8,navigator.hardwareConcurrency||4);
+    $('server-status').textContent='불러오는 중…';
+    let record=null;
+    const defaults={...DEFAULT_OPTIONS,...model.options,buja:model.buja,gangsa:model.gangsa};
+    try{
+      record=await TTApi.request('solverSettings',{term:model.source.term});
+      if(id!==loadId)return;
+      if(record)applyServer(record);else apply(defaults);
+      rememberServer(record);
+    }catch(error){
+      if(id!==loadId)return;
+      if(error.code==='AUTH_REQUIRED')throw error;
+      apply(defaults);
+      settingsRevision=record?.revision??0;
+      settingsError=error.message;
+    }
+    const draft=restoreDraft(!!record);
+    if(settingsError){
+      // Without a usable server copy, matching the defaults cannot clear a dirty draft.
+      settingsBaseline=draft&&draft.changed!==false?null:JSON.stringify(sharedSettings());
+    }
+    // Keep the revision the draft was based on, even if another admin has saved since.
+    if(Number.isSafeInteger(draft?.revision)&&(settingsError||record&&hasChanges()))settingsRevision=draft.revision;
+    presetSummary();settingsStatus();checkSettings();update();
     try{
       const previous=await storedResult(term);
       if(id!==loadId)return;
@@ -336,7 +452,7 @@ async function load(){
     if(error.code==='AUTH_REQUIRED')showLogin('관리자 로그인이 필요합니다.');
   }finally{if(id===loadId){loading=false;update();}}
 }
-function showLogin(text){++loadId;++fileId;loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;resetExecution();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
+function showLogin(text){++loadId;++fileId;$('settings-conflict').close();loading=false;fileReading=false;model=null;result=null;saved=null;warm=null;resetExecution();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('auth-message').textContent=text;update();}
 async function open(){
   try{await TTApi.request('adminBootstrap',{workspaceOnly:true});$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('auth-message').textContent=crossOriginIsolated?'':'계산에 필요한 보안 헤더가 없습니다. Worker 도메인에서 이 페이지를 열어 주세요.';await load();}
   catch(error){showLogin(error.code==='AUTH_REQUIRED'?'관리자 로그인이 필요합니다.':error.message);}

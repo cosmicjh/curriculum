@@ -288,7 +288,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result['adoptedStage'],'2.5')
         self.assertEqual(sorted((r['d'],r['p']) for r in result['BAN_PLACE'] if r['t']==teacher),[(1,1),(1,7)])
         report=check(model,result,o)
-        self.assertEqual(report,dict(ok=True,status='검증 통과',errors=[],scores={teacher:-11}))
+        self.assertEqual(report,dict(ok=True,status='검증 통과',errors=[],scores={teacher:-14}))
         lo,hi=score_bounds(o['weights'],2,o)
         self.assertLessEqual(lo,result['scores'][teacher])
         self.assertLessEqual(result['scores'][teacher],hi)
@@ -499,13 +499,33 @@ class EngineTests(unittest.TestCase):
         no_days=copy.deepcopy(o);no_days['gangsaDayCount']={'가상강사':1}
         self.assertIn('강사 출근일수 상한',check(m,result,no_days)['errors'])
 
-    def test_score_lower_bound_regression(self):
+    def test_daily_load_counts_actual_lessons(self):
+        teacher = '가상교사'
+        cases = [(1,4,1,0), (1,5,1,1), (2,6,3,6), (3,5,1,4), (4,5,1,8), (5,5,1,16), (5,5,0,0), (5,5,-2,-32)]
+        for days, hours, over4, expected in cases:
+            with self.subTest(days=days, hours=hours, over4=over4):
+                calendar = [[d,p] for d in range(days) for p in (1,2,3,5,6,7)[:hours]]
+                raw = full_class()
+                raw.update(teachers=[teacher], gangsa=[], blocks=[
+                    dict(grade='1',teacher=teacher,subject='이동',block='1A',div='1A1',blockLen=1,hours=1)])
+                raw['bans'][0].update(teacher=teacher, hours=len(calendar)-1)
+                weights = dict(over4=over4, firstlast=0, lunch=0, run3=0)
+                rules = dict(firstLastDays=False, dailyMax=False, subjectOncePerDay=False)
+                m, o = self.normalized(raw, dict(calendar=calendar, weights=weights, rules=rules))
+                result = solve(m, o, (5,5,5))
+                self.assertEqual(result['adoptedStage'], '2.5')
+                self.assertEqual(result['scores'], {teacher:expected})
+                self.assertTrue(check(m,result,o)['ok'])
+                lo, hi = score_bounds(weights,len(calendar),o)
+                self.assertTrue(lo <= expected <= hi)
+
+    def test_daily_load_minimum(self):
         m=normal_class();m,o=self.normalized(m,{'weights':{'over4':10,'firstlast':0,'lunch':0,'run3':0}})
         result=solve(m,o,(5,5,5))
-        self.assertEqual(result['status'],'SUCCESS');self.assertEqual(result['scores']['가상교사'],-100)
+        self.assertEqual(result['status'],'SUCCESS');self.assertEqual(result['scores']['가상교사'],0)
         self.assertEqual(result['adoptedStage'],'2.5')
         self.assertTrue(check(m,result,o)['ok'])
-        self.assertLessEqual(score_bounds(o['weights'],12)[0],-100)
+        self.assertEqual(score_bounds(o['weights'],12),(-160,160))
 
     def test_policy_rule_validation(self):
         raw = moving()

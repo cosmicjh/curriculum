@@ -2,7 +2,7 @@
  'use strict';
  const api=new URL(global.TIMETABLE_CONFIG?.apiBase||'/api/',location.href),cross=api.origin!==location.origin;
  if(cross&&(api.protocol!=='https:'||api.pathname!=='/api/'||api.search||api.hash||api.username||api.password))throw Error('API 주소를 확인하세요.');
- const reads=new Set(['allocation','bootstrap','student','teacherBootstrap','teacher','roster','classBatch','adminBootstrap','adminStudent','adminSections','adminLinks','adminLessons','adminHistory','adminSettings','previewImport','downloadBackup','toolTransfer','courseTransfer']);
+ const reads=new Set(['allocation','bootstrap','student','teacherBootstrap','teacher','roster','classBatch','adminBootstrap','adminStudent','adminSections','adminLinks','adminLessons','adminHistory','adminSettings','previewImport','downloadBackup','toolTransfer','courseTransfer','solverSettings']);
  const rememberedKey='timetable.rememberedTeacher',tabKey='timetable.tabSession';
  const validToken=token=>typeof token==='string'&&/^[a-f0-9]{64}$/.test(token);
  function rememberedTeacher(){

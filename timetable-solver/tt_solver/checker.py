@@ -160,7 +160,7 @@ def check(model, result, options):
         runs = sum(all((d,rt) in actual for rt in ch) for d in range(5) for ch in runs3)
         step = lambda n: 0 if n == 0 else 2**(min(n,5)-1)
         weights = options.get('weights', {})
-        value = weights.get('over4',1) * (sum(daily)-sum(maxima))
+        value = weights.get('over4',1) * step(sum(n >= 5 for n in daily))
         value += weights.get('firstlast',1)*endpoint_score
         value += weights.get('lunch',1)*step(lunches) + weights.get('run3',1)*step(runs)
         scores[t] = value
