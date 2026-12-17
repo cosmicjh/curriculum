@@ -24,22 +24,27 @@ try{
  const admin=await h.login();assert((await h.mutation('restore',{backup:backup()},admin.cookie)).ok);
  const api=(op,data={})=>h.api('studyroom',{op,...data},admin.cookie),rev=async()=>(await api('dashboard')).data.revision;
  assert((await api('configuration',{expectedRevision:await rev(),enabled:true,schedule:{effectiveDate:now.date,definitions:[{id:'test',label:'아침',days:[1,2,3,4,5,6,7],start:'00:00',end:'23:59'}]}})).ok);
- const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,channel:process.env.STUDYROOM_BROWSER==='webkit'?undefined:chromiumChannel});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
- await disableFullscreen(ctx);
- await ctx.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
- if(process.env.STUDYROOM_BROWSER==='webkit'){
-  // WebKit rejects Secure cookies on this HTTP-only local harness. Relay them in test memory.
-  const sessions=new WeakMap();
-  await ctx.route('**/api/*',async route=>{
-   const request=route.request(),page=request.frame().page(),headers={...request.headers()};
-   if(sessions.has(page))headers.cookie=sessions.get(page);
-   const response=await h.mf.dispatchFetch(request.url(),{method:request.method(),headers,body:request.postData()});
-   const cookies=response.headers.getSetCookie();
-   if(cookies.length)sessions.set(page,cookies.map(cookie=>cookie.split(';')[0]).join('; '));
-   const output=Object.fromEntries(response.headers);delete output['set-cookie'];
-   await route.fulfill({status:response.status,headers:output,body:Buffer.from(await response.arrayBuffer())});
-  });
+ const url=await h.listen();browser=await (process.env.STUDYROOM_BROWSER==='webkit'?webkit:chromium).launch({headless:true,channel:process.env.STUDYROOM_BROWSER==='webkit'?undefined:chromiumChannel});
+ async function createContext(){
+  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+  await disableFullscreen(ctx);
+  await ctx.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
+  if(process.env.STUDYROOM_BROWSER==='webkit'){
+   // WebKit rejects Secure cookies on this HTTP-only local harness. Relay them in test memory.
+   const sessions=new WeakMap();
+   await ctx.route('**/api/*',async route=>{
+    const request=route.request(),page=request.frame().page(),headers={...request.headers()};
+    if(sessions.has(page))headers.cookie=sessions.get(page);
+    const response=await h.mf.dispatchFetch(request.url(),{method:request.method(),headers,body:request.postData()});
+    const cookies=response.headers.getSetCookie();
+    if(cookies.length)sessions.set(page,cookies.map(cookie=>cookie.split(';')[0]).join('; '));
+    const output=Object.fromEntries(response.headers);delete output['set-cookie'];
+    await route.fulfill({status:response.status,headers:output,body:Buffer.from(await response.arrayBuffer())});
+   });
+  }
+  return ctx;
  }
+ const ctx=await createContext();
  const page=await ctx.newPage();page.on('pageerror',e=>errors.push(e.message));
  await step('mobile QR submission uses shared D1 roster and retries the same request after lost response',async()=>{
   await resizeViewport(page,{width:390,height:844});await page.goto(url+'/studyroom-student.html?seat=99');
@@ -606,6 +611,49 @@ try{
    assert.equal(await cols.inputValue(),'40');
    await panel.locator('[data-reload]').click();await managerIdle();
    assert.equal(await cols.inputValue(),'32');
+  });
+  await step('layout save cannot silently rebase a stale schedule from another admin',async()=>{
+   await m.locator('[data-view=settings]').click();await managerIdle();
+   const label=m.locator('.sr-rule [name=label]');
+   await label.fill('첫 관리자 초안');
+   await refreshForm.locator('select').selectOption('120');
+   await m.locator('[name=enabled]').uncheck();
+   const otherContext=await createContext();
+   try{
+    const other=await otherContext.newPage();
+    other.on('pageerror',e=>errors.push(e.message));
+    await other.goto(url+'/admin.html');await other.locator('#password').fill('1234');
+    await other.locator('form[data-form=login] button').click();
+    await clickMenu(other,other.locator('[data-action=admin-tab][data-tab=studyroom]'));
+    const second=other.locator('.studyroom');
+    await second.locator('[aria-current=page][data-view=current]').waitFor();
+    await other.waitForFunction(()=>document.querySelector('.studyroom')?.getAttribute('aria-busy')==='false');
+    await second.locator('[data-view=settings]').click();
+    await second.locator('.sr-rule [name=label]').fill('두 번째 관리자 시정');
+    const [saved]=await Promise.all([
+     other.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&r.request().postDataJSON()?.op==='configuration'),
+     second.locator('[data-sr-form=schedule] button.primary').click()
+    ]);
+    assert.equal(saved.status(),200);
+   }finally{await otherContext.close();}
+   await m.locator('.sr-layout [name=cols]').fill('33');
+   await m.locator('[data-save]').click();await managerIdle();
+   assert.equal(await m.locator('.sr-layout [data-dirty]').textContent(),'');
+   for(const form of ['schedule','enabled','refreshInterval']){
+    const [res]=await Promise.all([
+     manager.waitForResponse(r=>r.url().endsWith('/api/studyroom')&&['configuration','refreshInterval'].includes(r.request().postDataJSON()?.op)),
+     m.locator('[data-sr-form='+form+'] button:not([type=button])').click()
+    ]);
+    await managerIdle();
+    assert.deepEqual([res.status(),(await res.json()).code],[409,'SR_CONFLICT']);
+    assert.match(await m.locator('[data-sr-error]').textContent(),/새로고침/);
+   }
+   assert.equal(await label.inputValue(),'첫 관리자 초안');
+   assert.equal(await refreshForm.locator('select').inputValue(),'120');
+   assert.equal(await m.locator('[name=enabled]').isChecked(),false);
+   const stored=(await api('settings')).data;
+   assert.equal(JSON.parse(stored.schedules[0].definitions)[0].label,'두 번째 관리자 시정');
+   assert.deepEqual([stored.enabled,stored.refreshSeconds,stored.layout.cols],[true,60,33]);
   });
   await manager.close();
  });

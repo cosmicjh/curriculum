@@ -370,3 +370,15 @@ Windows, Node.js 24.22.1, 로컬 Miniflare와 가상 자료로 검증했다. 승
 | `git diff --check` | 0 | 오류 없음 | 0 |
 
 99석 시드 좌표와 320px 표시, 배치 검증·권한·점유 보호·동시 쓰기, 99명 동시 제출, 990건 요청, 내보내기 해시, 편집과 충돌 시 초안 보존, 삭제된 번호의 QR 오류 표시를 확인했다. 전체 `test:all`은 PR CI 확인 대상으로 남겼으며 독립 검토와 운영 배포는 수행하지 않았다.
+
+## 2026-12-17 스터디룸 좌석 배치 독립 검토 후 수정 검증
+
+로컬 Miniflare와 가상 자료로 현재·지난 회차의 취소 기록 복원, 연속 가드 충돌 4회 후 저장과 재시도 소진 시 무변경, 배치 재조회, 배치 미준비 오류 및 관리자·학생 검증 문구를 확인했다. 두 관리자 브라우저 세션에서 다른 관리자의 시정 저장 후 배치를 저장해도 기존 세 설정 폼은 409로 거부되며 입력값과 먼저 저장한 시정이 유지됐다. CSS와 기준 해시는 변경하지 않았다.
+
+| 명령 | 종료 코드 | 통과 | 실패 |
+|---|---:|---:|---:|
+| `node --test --test-concurrency=1 tests/studyroom.test.mjs tests/studyroom-load.test.mjs tests/studyroom-layout.test.mjs tests/ui.test.mjs` | 0 | 45 | 0 |
+| `node tests/studyroom-browser.mjs` | 0 | 16 | 0 |
+| `git diff --check` | 0 | 오류 없음 | 0 |
+
+전체 `test:all`은 PR CI 확인 대상으로 남겼다. 원격 D1과 운영 배포는 검증하지 않았다.

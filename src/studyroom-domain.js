@@ -1,6 +1,7 @@
 import {fail} from './auth.js';
 export function check(value,message){if(!value)fail(400,'INVALID_REQUEST',message);}
-export const seat=value=>{check(typeof value==='string'&&/^(0[1-9]|[1-9][0-9])$/.test(value),'좌석 QR을 다시 확인하세요.');return value;};
+const validSeat=value=>typeof value==='string'&&/^(0[1-9]|[1-9][0-9])$/.test(value);
+export const seat=value=>{check(validSeat(value),'좌석 QR을 다시 확인하세요.');return value;};
 export function layout(value){
  const {cols,rows,seats}=value??{};
  check(Number.isInteger(cols)&&cols>=4&&cols<=80&&Number.isInteger(rows)&&rows>=4&&rows<=240,'가로 4–80칸, 세로 4–240칸으로 입력하세요.');
@@ -8,7 +9,7 @@ export function layout(value){
  const placed=[];
  for(const item of seats){
   const {id,x,y}=item??{};
-  seat(id);
+  check(validSeat(id),'좌석 번호는 01–99로 입력하세요.');
   check(!placed.some(s=>s.id===id),id+'번 좌석이 중복됩니다.');
   check(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&y>=0&&x+4<=cols&&y+4<=rows,id+'번 좌석이 교실 밖에 있습니다.');
   check(!placed.some(s=>Math.abs(s.x-x)<4&&Math.abs(s.y-y)<4),id+'번 좌석이 다른 좌석과 겹칩니다.');

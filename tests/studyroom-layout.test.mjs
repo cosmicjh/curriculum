@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {seats} from '../assets/studyroom-layout.js';
+import {dashboardLayout} from '../src/studyroom.js';
 import {harness} from './harness.mjs';
 import {setupStudyroom,studyroomFault,studyroomFaultHarness} from './studyroom-fixture.mjs';
 
@@ -18,6 +19,8 @@ test('layout seed, authority, validation, occupancy, versioning and export',asyn
  assert.deepEqual(initial.layout.seats.map(({id,x,y})=>[id,y+7,x/4+1]),seats);
  const save=(layout,expectedLayoutVersion=1,cookie)=>api('saveLayout',{layout,expectedLayoutVersion,expectedRevision:initial.revision},cookie);
  for(const cookie of ['',teacher.cookie])assert.equal((await save(room,1,cookie)).status,401);
+ assert.equal((await save({...room,seats:[{...first,id:'1'}]})).error,'좌석 번호는 01–99로 입력하세요.');
+ assert.equal((await api('studentInfo',{...submission(),seat:'1'},'')).error,'좌석 QR을 다시 확인하세요.');
  for(const layout of [
   null,{...room,cols:81},{...room,rows:241},{...room,rows:4.5},{...room,cols:3},
   {...room,seats:[]},{...room,seats:[...initial.layout.seats,first]},
@@ -71,4 +74,61 @@ for(const blocked of ['submit','saveLayout','unrelated'])test('layout and submis
  assert.equal(data.layoutVersion,blocked==='saveLayout'?1:2);
  assert.equal(data.rows.length,studentFirst?1:0);
  assert(data.rows.every(r=>data.layout.seats.some(s=>s.id===r.seat)));
+});
+
+test('restoring a removed seat is blocked only for the current session',async t=>{
+ const h=await harness({studyroom:true});t.after(()=>h.close());
+ const {api,teacher}=await setupStudyroom(h);
+ const original=submission(),submitted=await api('submit',original,'');
+ const change=(change,expectedRecordVersion)=>api('change',{change,expectedRecordVersion,recordId:submitted.data.recordId,requestId:crypto.randomUUID()},teacher.cookie);
+ const cancelled=await change('cancel',1);
+ assert(cancelled.ok);
+ assert((await api('saveLayout',{layout:{...room,seats:[second]},expectedLayoutVersion:1})).ok);
+ const before=(await api('export')).data.data;
+ const denied=await change('restore',cancelled.data.version);
+ assert.deepEqual([denied.status,denied.code],[409,'SEAT_UNKNOWN']);
+ assert.deepEqual((await api('submit',original,'')).data,submitted.data);
+ assert.deepEqual((await api('export')).data.data,before);
+ await h.sql("INSERT INTO sr_sessions(id,date,label,academic_year,schedule_id,starts_at,ends_at,status) SELECT 'past',date(date,'-1 day'),label,academic_year,schedule_id,datetime(starts_at,'-1 day'),datetime(ends_at,'-1 day'),'closed' FROM sr_sessions WHERE id=?",cancelled.data.session_id);
+ await h.sql("UPDATE sr_attendance SET session_id='past' WHERE id=?",submitted.data.recordId);
+ const restored=await change('restore',cancelled.data.version);
+ assert.equal(restored.data.state,'active');
+ assert.equal(restored.data.seat,'01');
+ assert.deepEqual((await api('dashboard')).data.rows,[]);
+});
+
+test('layout retries repeated guard conflicts, bounded exhaustion is atomic',async t=>{
+ const h=await studyroomFaultHarness();t.after(()=>h.close());
+ const {api,admin}=await setupStudyroom(h);
+ const save=count=>api('saveLayout',{layout:room,expectedLayoutVersion:1},admin.cookie,studyroomFault('beforeCommit',count,'D1_ERROR: sr_revision_conflict'));
+ const before=(await api('export')).data.data;
+ const busy=await save(20);
+ assert.deepEqual([busy.status,busy.code,busy.error],[409,'LAYOUT_BUSY','접속이 많아 배치를 저장하지 못했습니다. 다시 저장하세요.']);
+ assert.equal(busy.headers.get('X-Test-Studyroom-Commits'),'7');
+ assert.deepEqual((await api('export')).data.data,before);
+ const saved=await save(4);
+ assert.equal(saved.data.layoutVersion,2);
+ assert.equal(saved.headers.get('X-Test-Studyroom-Commits'),'5');
+});
+
+test('dashboard rereads the latest layout once when attendance includes newly added seats',async()=>{
+ const status={layoutVersion:1,layout:JSON.stringify({...room,seats:[first]})};
+ let reads=0;
+ const db={first:async()=>{reads++;return {layoutVersion:2,layout:JSON.stringify(room)};}};
+ assert.equal((await dashboardLayout(db,status,[{seat:'01'}])).layoutVersion,1);
+ assert.equal(reads,0);
+ assert.deepEqual(await dashboardLayout(db,status,[{seat:'02'},{seat:'03'}]),{layoutVersion:2,layout:room});
+ assert.equal(reads,1);
+});
+
+test('empty layout table gives a clear error without writing attendance or a layout',async t=>{
+ const h=await harness({studyroom:true});t.after(()=>h.close());
+ const {api}=await setupStudyroom(h);
+ await h.sql('DELETE FROM sr_layouts');
+ const before=(await api('export')).data.data;
+ for(const op of ['dashboard','settings','studentInfo','submit','change','saveLayout']){
+  const result=await api(op,{...submission(),change:'manual',layout:room,expectedLayoutVersion:1});
+  assert.deepEqual([result.status,result.code,result.error],[409,'LAYOUT_UNAVAILABLE','좌석 배치가 준비되지 않았습니다. 관리자에게 문의하세요.']);
+ }
+ assert.deepEqual((await api('export')).data.data,before);
 });

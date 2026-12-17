@@ -388,7 +388,14 @@ export function mountStudyroom(root,{request,admin=false}){
   $('[data-sr="previous"]').disabled=!q.offset;
   $('[data-sr="next"]').disabled=q.next===null;
  }
- let editor;
+ let editor,displayedSettings;
+ async function saveSettings(op,args){
+  await api(op,{...args,expectedRevision:displayedSettings.revision});
+  // Only our own guarded form write advances this snapshot by exactly one.
+  displayedSettings.revision++;
+  if(op==='configuration')displayedSettings.enabled=args.enabled;
+  await refresh();
+ }
  function updateLayout(args){
   run(async()=>{
    editor.panel.inert=true;
@@ -403,8 +410,9 @@ export function mountStudyroom(root,{request,admin=false}){
  }
  async function renderSettings(){
   const settings=await api('settings'),rules=settings.schedules[0]?JSON.parse(settings.schedules[0].definitions):[];
-  const interval='<form data-sr-form="refreshInterval" class="sr-toolbar"><label>자동 새로고침<select name="seconds">'+refreshIntervals.map(([seconds,label])=>'<option value="'+seconds+'"'+(seconds===refreshSeconds?' selected':'')+'>'+label+'</option>').join('')+'</select></label><button>저장</button></form>';
-  content.innerHTML='<h3>현재 출석</h3>'+interval+'<h3>접수</h3><form data-sr-form="enabled" class="sr-toolbar"><label class="sr-check"><input name="enabled" type="checkbox" '+(state.dashboard.enabled?'checked':'')+'>학생 접수 허용</label><button>저장</button></form><p>자동 마감 '+(state.dashboard.cronEnabled?'설정됨':'미설정')+(state.dashboard.lastRunAt?' · '+esc(state.dashboard.lastRunAt):'')+'</p>'+(state.dashboard.lastError?'<p role="alert">'+esc(state.dashboard.lastError)+'</p>':'')+'<h3>시정</h3><form data-sr-form="schedule">'+field('적용일','<input type="date" name="effectiveDate" value="'+(rules.length?new Date(Date.now()+33*3600000).toISOString().slice(0,10):localDate())+'" required>')+'<div class="sr-rules"></div><div class="sr-toolbar">'+button('addRule','회차 추가')+'<button class="primary">시정 저장</button></div></form><h3>자료</h3>'+button('export','출석 자료 내보내기');
+  displayedSettings={revision:settings.revision,enabled:settings.enabled};
+  const interval='<form data-sr-form="refreshInterval" class="sr-toolbar"><label>자동 새로고침<select name="seconds">'+refreshIntervals.map(([seconds,label])=>'<option value="'+seconds+'"'+(seconds===settings.refreshSeconds?' selected':'')+'>'+label+'</option>').join('')+'</select></label><button>저장</button></form>';
+  content.innerHTML='<h3>현재 출석</h3>'+interval+'<h3>접수</h3><form data-sr-form="enabled" class="sr-toolbar"><label class="sr-check"><input name="enabled" type="checkbox" '+(settings.enabled?'checked':'')+'>학생 접수 허용</label><button>저장</button></form><p>자동 마감 '+(state.dashboard.cronEnabled?'설정됨':'미설정')+(state.dashboard.lastRunAt?' · '+esc(state.dashboard.lastRunAt):'')+'</p>'+(state.dashboard.lastError?'<p role="alert">'+esc(state.dashboard.lastError)+'</p>':'')+'<h3>시정</h3><form data-sr-form="schedule">'+field('적용일','<input type="date" name="effectiveDate" value="'+(rules.length?new Date(Date.now()+33*3600000).toISOString().slice(0,10):localDate())+'" required>')+'<div class="sr-rules"></div><div class="sr-toolbar">'+button('addRule','회차 추가')+'<button class="primary">시정 저장</button></div></form><h3>자료</h3>'+button('export','출석 자료 내보내기');
   if(!editor?.dirty())editor=layoutEditor(settings,updateLayout,()=>updateLayout());
   $('[data-sr-form=schedule]').after(editor.panel);
   for(const r of rules.length?rules:[{}])addRule(r);
@@ -472,11 +480,10 @@ export function mountStudyroom(root,{request,admin=false}){
   }
   if(kind==='refreshInterval'){
    if(!admin)return;
-   await api('refreshInterval',{seconds:Number(f.elements.seconds.value),expectedRevision:state.dashboard.revision});
-   await refresh();return renderSettings();
+   return saveSettings('refreshInterval',{seconds:Number(f.elements.seconds.value)});
   }
-  if(kind==='enabled'){await api('configuration',{enabled:f.elements.enabled.checked,expectedRevision:state.dashboard.revision});return refresh();}
-  if(kind==='schedule'){const definitions=Array.from(root.querySelectorAll('.sr-rule')).map(row=>({id:row.dataset.id,label:row.querySelector('[name="label"]').value,start:row.querySelector('[name="start"]').value,end:row.querySelector('[name="end"]').value,days:Array.from(row.querySelectorAll('input[type="checkbox"]:checked')).map(x=>Number(x.value))}));await api('configuration',{enabled:state.dashboard.enabled,expectedRevision:state.dashboard.revision,schedule:{effectiveDate:f.elements.effectiveDate.value,definitions}});return refresh();}
+  if(kind==='enabled')return saveSettings('configuration',{enabled:f.elements.enabled.checked});
+  if(kind==='schedule'){const definitions=Array.from(root.querySelectorAll('.sr-rule')).map(row=>({id:row.dataset.id,label:row.querySelector('[name="label"]').value,start:row.querySelector('[name="start"]').value,end:row.querySelector('[name="end"]').value,days:Array.from(row.querySelectorAll('input[type="checkbox"]:checked')).map(x=>Number(x.value))}));return saveSettings('configuration',{enabled:displayedSettings.enabled,schedule:{effectiveDate:f.elements.effectiveDate.value,definitions}});}
  });});
  scheduleRefresh();
  run(()=>show('current'));
