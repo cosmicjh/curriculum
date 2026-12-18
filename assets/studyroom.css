@@ -73,16 +73,21 @@
 .sr-layout-scroll{overflow:auto;max-height:65vh;padding:4px;scrollbar-color:#888 #eee}
 .sr-room{
  --cell:14px;
+ --seat-size:calc(4 * var(--cell));
  display:grid;
  grid-template-columns:repeat(var(--extent-cols),var(--cell));
  grid-template-rows:repeat(var(--extent-rows),var(--cell));
  width:calc(var(--cols) * var(--cell));
  height:calc(var(--rows) * var(--cell));
  outline:1px solid #999;
- background-image:linear-gradient(to right,#eee 1px,transparent 1px),linear-gradient(to bottom,#eee 1px,transparent 1px);
- background-size:calc(4 * var(--cell)) calc(4 * var(--cell));
+ background-image:
+  repeating-linear-gradient(to right,#d9d9d9 0 1px,transparent 1px var(--seat-size)),
+  repeating-linear-gradient(to bottom,#d9d9d9 0 1px,transparent 1px var(--seat-size)),
+  repeating-linear-gradient(to right,var(--schedule-highlight) 0 1px,transparent 1px var(--cell)),
+  repeating-linear-gradient(to bottom,var(--schedule-highlight) 0 1px,transparent 1px var(--cell));
 }
-.sr-room button{touch-action:none;user-select:none;cursor:grab;font-variant-numeric:tabular-nums}
+.sr-room button{margin:1px;background:var(--ui-subtle);touch-action:none;user-select:none;cursor:grab;font-variant-numeric:tabular-nums}
+.sr-room button:hover,.sr-room button[aria-pressed=true]{background:var(--schedule-highlight)}
 .sr-room button:active{cursor:grabbing}
 .sr-room button[aria-pressed=true]{font-weight:750;text-decoration:underline;text-decoration-thickness:2px}
 .sr-room button.outside{text-decoration:line-through}
