@@ -1,5 +1,6 @@
 import {chromiumChannel,disableFullscreen,resizeViewport} from './browser-viewport.mjs';
 import assert from 'node:assert/strict';
+import {writeSync} from 'node:fs';
 import {readFile,mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import {harness} from './harness.mjs';
@@ -8,7 +9,19 @@ import * as C from '../modules/allocation/shared/domain.js';
 import * as S from '../modules/allocation/shared/state.js';
 import {checkTimetable} from '../modules/allocation/shared/timetable-checker.js';
 import {exportSolverModel} from '../modules/allocation/shared/timetable-model.js';
-import '../scripts/build.mjs';
+
+let stage;
+function startStage(name){
+  stage=name;
+  console.log('[browser-solver]',stage);
+}
+const timeout=setTimeout(()=>{
+  writeSync(2,`[browser-solver] Timeout during ${stage}\n`);
+  process.exit(1);
+},3*60_000);
+
+startStage('build and fixture setup');
+await import('../scripts/build.mjs');
 const {workbookData}=await import('../dist/solver/excel.js');
 
 const h=await harness({course:true,staticAssets:true});let browser;
@@ -30,6 +43,7 @@ try{
   for(const path of ['/','/admin','/admin.html','/teacher.html','/assets/app.js']){
     const r=await fetch(base+path);assert(r.ok);assert.equal(r.headers.get('cross-origin-opener-policy'),null);assert.equal(r.headers.get('cross-origin-embedder-policy'),null);
   }
+  startStage('browser launch and admin login');
   browser=await chromium.launch({headless:true,channel:chromiumChannel});
   const page=await browser.newPage({viewport:{width:1440,height:960}}),errors=[],requests=[],wasmRequests=[];
   await disableFullscreen(page);
@@ -49,6 +63,7 @@ try{
   assert.equal(await page.locator('textarea').count(),0);assert.equal(await allocationStats.count(),11);
   assert.equal(await coupledCount.innerText(),'0개');
   assert.equal(await page.locator('#preset').inputValue(),'normal');
+  startStage('server settings and conflicts');
   const defaultWorkers=await page.locator('#workers').inputValue();
   const saveSettings=page.locator('#save-settings'),loadSettings=page.locator('#load-settings');
   const serverStatus=page.locator('#server-status'),preset=page.locator('#preset'),conflict=page.locator('#settings-conflict');
@@ -122,6 +137,7 @@ try{
   await saveSettings.click();await page.locator('#save-settings:enabled').waitFor();
   assert.match(await serverStatus.innerText(),/^서버 저장 /);
   await resizeViewport(page,{width:1440,height:960});
+  startStage('rule controls and settings import');
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
   assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),13);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
@@ -222,6 +238,7 @@ try{
     await input.fill(good);
     assert.equal(await page.locator('#run').isEnabled(),true);
   }
+  startStage('diagnosis and cause search');
   const instructorDays=page.getByLabel('가상강사 주당 출근 일수');
   await resizeViewport(page,{width:390,height:844});
   await instructorDays.selectOption('1');
@@ -268,6 +285,7 @@ try{
   assert.equal(await leadRule.inputValue(),'true');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await causeResults.screenshot({path:'test-results/browser-solver-causes-mobile.png'});
+  startStage('stale worker callbacks and logout');
   // Invoke the callbacks directly to reproduce delivery after termination.
   assert.equal(await page.evaluate(()=>{
     const NativeWorker=window.Worker;
@@ -304,6 +322,7 @@ try{
     delete window.causeTestWorkers;
     return document.getElementById('cause-results').hidden&&document.getElementById('progress').textContent==='대기 중';
   }),true);
+  startStage('WASM solve and JSON export');
   await leadRule.selectOption('false');
   assert(await causeControls.isHidden());
   assert(await causeResults.isHidden());
@@ -327,6 +346,7 @@ try{
   assert.deepEqual(Object.keys(result.options.teacherAvailability),['가상강사']);
   assert.deepEqual(result.options.teacherDayHours,{가상강사:exactDays});
   assert.deepEqual(exactDays.map((_,d)=>result.BAN_PLACE.filter(row=>row.d===d).length),exactDays);
+  startStage('Excel export and mobile reload');
   const excelDownload=page.waitForEvent('download');await page.locator('#excel').click();const excel=await excelDownload;assert.equal(excel.suggestedFilename(),'result.xlsx');
   const bytes=[...await readFile(await excel.path())];
   assert.match(new TextDecoder().decode(Uint8Array.from(bytes)),/주 31시간/);
@@ -377,6 +397,7 @@ try{
   assert.equal(await fixedRows.last().locator('[data-fixed-grade]').inputValue(),'3');
   assert.equal(await fixedRows.last().locator('[data-fixed-subject]').inputValue(),'');
   assert.equal(await fixedRows.last().getByLabel('고정 배치 칸 목 2교시',{exact:true}).isChecked(),true);
+  startStage('fallback warm solve and cancellation');
   // Exercise the shipped fallback and pthread assets, even on Edge with JSPI.
   await page.route('**/solver/worker.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:'WebAssembly.promising=undefined;\n'+await response.text()});});
   await page.locator('#advanced summary').click();
@@ -387,6 +408,7 @@ try{
   await page.locator('#warm-clear').click();await page.locator('#warm-file').setInputFiles({name:'result.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(result))});await page.waitForFunction(()=>document.getElementById('warm-summary').textContent.includes('100%'));
   await page.locator('#run').click();await page.locator('#cancel').click();assert.match(await page.locator('#progress').innerText(),/취소/);assert(await page.locator('#run').isEnabled());await page.waitForTimeout(1000);assert.match(await page.locator('#progress').innerText(),/취소/);
   await h.sql("UPDATE ca_sheets SET payload=json_set(payload,'$.department.status','draft') WHERE id='test'");await page.locator('#reload').click();await page.waitForFunction(()=>document.getElementById('validation').textContent.includes('오류'));assert(await page.locator('#run').isDisabled());
+  startStage('allocation changes and non-overlap rules');
   C.changeStatus(source,'test','draft');
   course.baseHours=28;group.slots[0].hours=28;C.setAssignment(source,group.slots[0].id,teacher.id,28);
   for(const hours of [1,2,3]){
@@ -475,6 +497,7 @@ try{
     assert.match(advice,/요일별 수업 시간 지정값을 조정하거나 해제하세요\./);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
+  startStage('non-admin denial');
   for(const role of ['teacher','student']){
     const session=await h.login(role),context=await browser.newContext();
     await context.addCookies(session.cookie.split('; ').filter(Boolean).map(value=>{const i=value.indexOf('=');return {name:value.slice(0,i),value:value.slice(i+1),domain:'127.0.0.1',path:'/',secure:true,httpOnly:true,sameSite:'Strict'};}));
@@ -482,4 +505,13 @@ try{
   }
   assert(requests.every(p=>['adminBootstrap','courseWorkspace','solverSettings','saveSolverSettings','passwordParameters','login','logout'].includes(p.split('/').pop())));assert.deepEqual(errors,[]);
   console.log('PASS browser solver: real Miniflare asset headers, isolation, admin cookie login, settings save/load and conflicts, live diagnosis and cause search, stale worker callbacks, WASM solve/check, exact teacher day hours and day toggles at 390px, four Excel sheets, IndexedDB reload/warm solve, upload, cancellation, validation and non-admin denial');
-}finally{await browser?.close();await h.close();}
+}catch(error){
+  console.error(error);
+  process.exitCode=1;
+}finally{
+  startStage('browser.close');
+  await browser?.close();
+  startStage('harness.close');
+  await h.close();
+  timeout.unref();
+}

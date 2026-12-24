@@ -100,11 +100,15 @@ try{
     const form=page.locator('form[data-form=settings]');
     assert.equal(await form.getByRole('checkbox',{name:toggleLabel}).count(),0);
     await form.locator('#set-school').fill('가상고등학교');
-    const response=responseFor(page,'saveSettings');
-    await form.getByRole('button',{name:'저장',exact:true}).click();
-    const saved=await response;
+    const [saved,refreshed]=await Promise.all([
+      responseFor(page,'saveSettings'),
+      responseFor(page,'adminSettings'),
+      form.getByRole('button',{name:'저장',exact:true}).click(),
+    ]);
     assert.equal(saved.request().postDataJSON().settings.courseAllocationTeachers,enabled);
     assert.equal(saved.status(),200);
+    assert.equal(refreshed.status(),200);
+    await form.locator('#set-school:enabled').waitFor();
   }
 
   const admin=await pageFor('admin');
