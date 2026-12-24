@@ -15,6 +15,23 @@ const options=(enabled,overrides={})=>({
 });
 const status=conflict=>conflict?'INFEASIBLE':'FEASIBLE';
 
+test('non-overlap removes only the diagnosed group and keeps its scope in the advice',async()=>{
+  const first={scope:'grade',subjects:['가상미술 0','가상미술 1']};
+  const second={scope:'school',subjects:['가상미술 2','가상미술 3']};
+  const original=options(['subjectNonOverlap'],{nonOverlapGroups:[first,second]});
+  const probes=[];
+  const report=await findTimetableCauses(model,original,{
+    warnings:[{rule:'subjectNonOverlap',item:1}],
+    solve:async(_,probe)=>{
+      if(probe.rules.subjectNonOverlap)probes.push(probe.nonOverlapGroups);
+      return 'FEASIBLE';
+    }
+  });
+  assert.deepEqual(probes,[[first]]);
+  assert.deepEqual(report.causes[0].groups,[['전 학년 · 가상미술 2, 가상미술 3']]);
+  assert.deepEqual(original.nonOverlapGroups,[first,second]);
+});
+
 test('checks required rules first and stops on a proved base conflict',async()=>{
   const progress=[];
   const report=await findTimetableCauses(model,options(['dailyMin'],{startLimit:15}),{

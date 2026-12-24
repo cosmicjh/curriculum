@@ -9,7 +9,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import * as api from 'or-tools-wasm/cp-sat';
 import {validateModel,buildStage,solveTimetable,scoreBounds} from '../shared/timetable-cpsat.js';
 import {checkTimetable} from '../shared/timetable-checker.js';
-import {POLICY_RULES,coupledSectionGroups,parameterDefaults} from '../shared/timetable-rules.js';
+import {POLICY_RULES,coupledSectionGroups,parameterDefaults,resultParameters} from '../shared/timetable-rules.js';
 api.setCloudNoticeEnabled(false);
 after(async()=>api.terminateLoadedRuntimeThreads());
 const root=new URL('./fixtures/timetable-cpsat/',import.meta.url);
@@ -81,6 +81,51 @@ test('checked days require actual lessons and only search may relax the guarante
   const probe=await solveTimetable(single,options,api,{limits:[5,0,0],workers:1,searchOnly});
   assert.equal(probe.status,'SUCCESS');
   assert.ok(!Object.hasOwn(probe.options,'availabilityExempt')&&!Object.hasOwn(probe.options,'searchOnly'));
+});
+
+test('non-overlap validates drafts, matches Python errors and uses displayed periods',async()=>{
+  const dir=new URL('non-overlap/',root),input=await json(new URL('input.json',dir));
+  const {model,options}=validateModel(input.model,input.options);
+  for(const {options:override,errors} of await json(new URL('validation.json',dir))){
+    assert.deepEqual(validateModel(input.model,{...input.options,...override}).errors,errors);
+  }
+  const off={subjectNonOverlap:false};
+  for(const subjects of [[],['배당 없음']]){
+    const nonOverlapGroups=[{scope:'grade',subjects}],settings={...options,nonOverlapGroups};
+    const draft=validateModel(model,settings,undefined,{draft:true});
+    assert.deepEqual(draft.errors,[]);
+    assert.deepEqual(draft.options.nonOverlapGroups,nonOverlapGroups);
+    assert.deepEqual(validateModel(model,{...settings,rules:off}).errors,[]);
+  }
+  const cases=await json(new URL('checker.json',dir));
+  for(const {result} of cases.slice(-2)){
+    assert.deepEqual(checkTimetable(model,result,options).errors,['과목 시간 겹침']);
+    assert(checkTimetable(model,result,{...options,rules:off}).ok);
+  }
+  const empty=resultParameters(model,{nonOverlapGroups:[],rules:{dailyMin:false,subjectNonOverlap:true}});
+  assert.deepEqual(empty,{rules:{dailyMin:false}});
+  const result=await solveTimetable(input.model,input.options,api,{limits:[5,0,0],workers:1});
+  assert.equal(result.status,'SUCCESS');
+  assert.deepEqual(result.options.nonOverlapGroups,input.options.nonOverlapGroups);
+});
+
+test('non-overlap separates homeroom subjects by grade or school',async()=>{
+  const teachers=['가상교사1','가상교사2'];
+  async function status({grade='1',subject='수학',scope='grade',subjectNonOverlap=true}={}){
+    const model={_type:'시간표_솔버모델',_version:1,teachers,buja:[],gangsa:[],blocks:[],
+      classes:grade==='1'?{1:2}:{1:1,3:1},bans:[
+        {grade:'1',cls:'1',teacher:teachers[0],subject:'국어',hours:1},
+        {grade,cls:grade==='1'?'2':'1',teacher:teachers[1],subject,hours:1},
+      ]};
+    const options={calendar:[[0,4]],rules:{firstLastDays:false,dailyMin:false,subjectNonOverlap},
+      nonOverlapGroups:[{scope,subjects:['국어','수학']}]};
+    return (await solveTimetable(model,options,api,{limits:[5,0,0],workers:1})).status;
+  }
+  assert.equal(await status(),'INFEASIBLE');
+  assert.equal(await status({subjectNonOverlap:false}),'SUCCESS');
+  assert.equal(await status({subject:'국어'}),'SUCCESS');
+  assert.equal(await status({grade:'3'}),'SUCCESS');
+  assert.equal(await status({grade:'3',scope:'school'}),'INFEASIBLE');
 });
 
 test('teacher day-hours share Python input errors and checker violations',async()=>{

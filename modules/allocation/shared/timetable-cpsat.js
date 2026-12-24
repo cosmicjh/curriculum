@@ -73,6 +73,25 @@ export function buildCpModel(m, options={}, api, {dailyMin=true,searchOnly}={}){
     const units=[];for(let h=0;h<l.hours;h++){const v=cells(`u${i}_${h}`),placed=cm.newBoolVar(`pp${i}_${h}`);eq(sum(values(v)),placed);units.push({cells:v,placed});}
     banUnit.set(i,{units,g:l.grade,cls:l.cls,sub:l.subject,t:l.teacher,art:split.has(l.subject)});
   }
+  if(rules.subjectNonOverlap!==false&&options.nonOverlapGroups?.length){
+    for(const bu of banUnit.values())for(const u of bu.units)for(const [[d,p],v] of entries(u.cells)){
+      group(subj,key(bu.g,bu.sub,d,p),v);
+    }
+    const allGrades=['1','2','3'];
+    for(const [i,{scope,subjects}] of options.nonOverlapGroups.entries()){
+      const ranges=scope==='grade'?allGrades:['school'];
+      for(const range of ranges)for(const [d,p] of CELLS){
+        const grades=range==='school'?allGrades:[range];
+        const sets=subjects.map(s=>grades.flatMap(g=>get(subj,g,s,d,p)??[])).filter(vs=>vs.length);
+        if(sets.length<2)continue;
+        const active=sets.map((vs,j)=>{
+          const v=cm.newBoolVar(`nonOverlap_${i}_${range}_${d}_${p}_${j}`);
+          cm.addMaxEquality(v,vs);return v;
+        });
+        le(sum(active),1);
+      }
+    }
+  }
   const raw=()=>{
     const r=new Map([...place].map(([k,vs])=>[k,[...vs]]));
     for(const bu of banUnit.values())for(const u of bu.units)for(const [[d,p],v] of entries(u.cells))group(r,key(bu.t,d,RT[bu.g][p]),v);return r;
@@ -263,6 +282,13 @@ export function validateModel(model,overrides={},limits=[1800,600,120],{draft=fa
   if(!Array.isArray(options.pairAllowList)||options.pairAllowList.some(s=>typeof s!=='string'))errors.push('pairAllowList는 과목명 배열이어야 합니다.');
   if(!object(options.gangsaDayCount)||Object.entries(options.gangsaDayCount).some(([t,n])=>!Array.isArray(m.gangsa)||!m.gangsa.includes(t)||!range(n,1,5)))errors.push('강사 출근일수는 지정 강사의 1~5일 상한이어야 합니다.');
   if(!Array.isArray(options.dependents)||options.dependents.some(d=>!object(d)||typeof d.subject!=='string'||!Array.isArray(d.follows)||d.follows.some(s=>typeof s!=='string')))errors.push('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.');
+  const groups=Object.hasOwn(options,'nonOverlapGroups')?options.nonOverlapGroups:[];
+  if(!Array.isArray(groups)||groups.some(g=>!object(g)||!['grade','school'].includes(g.scope)||
+    !Array.isArray(g.subjects)||g.subjects.some(s=>typeof s!=='string')||new Set(g.subjects).size!==g.subjects.length)){
+    errors.push('과목 시간 겹침 금지는 적용 범위(grade, school)와 중복 없는 과목명 배열을 가진 묶음 배열이어야 합니다.');
+  }else if(!draft&&options.rules?.subjectNonOverlap!==false&&groups.some(g=>g.subjects.length<2)){
+    errors.push('과목 시간 겹침 금지 묶음마다 과목을 2개 이상 선택하세요.');
+  }
   const distinctCells=cs=>[...new Map(cs.map(c=>[key(...c),c])).values()];
   const pairs=(cs,grid)=>Array.isArray(cs)&&cs.every(c=>Array.isArray(c)&&c.length===2&&hasCell(grid,...c));
   let calendar=DEFAULT_CALENDAR;

@@ -113,6 +113,18 @@ def cases():
         'calendar':[*available, [2,2], [3,2], [4,2]], 'teacherAvailability':{'가상교사':available},
     }
 
+    m = copy.deepcopy(base)
+    m['teachers'] = m['gangsa'] = [f'가상강사{i}' for i in range(4)]
+    m['blocks'] = [dict(grade='3', block='3A', blockLen=2, div=f'3A{i}', teacher=t, subject=s, hours=1)
+                   for i,(t,s) in enumerate(zip(m['teachers'], ['선택','선택','실습']))]
+    m['bans'] = [dict(grade='1', cls='1', teacher=m['teachers'][3], subject=s, hours=1) for s in ['국어','수학']]
+    options = dict(calendar=[[0,4],[1,4]], nonOverlapGroups=[
+        dict(scope='grade', subjects=['선택','실습','수학']),
+        dict(scope='school', subjects=['선택','국어']),
+    ])
+    yield 'non-overlap', m, options
+    yield 'non-overlap-off', m, dict(options, rules={'subjectNonOverlap':False})
+
 
 def export(raw, overrides, target, name, previous=None):
     m,o,errors=validate(raw,overrides); assert not errors,errors
@@ -164,6 +176,25 @@ def export(raw, overrides, target, name, previous=None):
     if broken['blockSlots']:broken['blockSlots'][0]['d']=4;broken['blockSlots'][0]['p']=6
     else:broken['BAN_PLACE'][0]['d']=4;broken['BAN_PLACE'][0]['p']=1
     variants.append(broken)
+    if name == 'non-overlap':
+        assert checker.check(m, result, o)['ok']
+        for kind in ('SEC_PLACE', 'BAN_PLACE'):
+            broken = copy.deepcopy(result)
+            rows = broken[kind]
+            if kind == 'SEC_PLACE':
+                rows[2]['d'] = rows[0]['d']
+            else:
+                rows[0]['d'], rows[1]['d'] = rows[1]['d'], rows[0]['d']
+            assert checker.check(m, broken, o)['errors'] == ['과목 시간 겹침']
+            variants.append(broken)
+        validation = []
+        for groups in (None, {}, [None], [dict(scope='all', subjects=['가','나'])],
+                       *([dict(scope='grade', subjects=ss)] for ss in ('가나', ['가',1], ['가','가'], [], ['가']))):
+            override = dict(nonOverlapGroups=groups)
+            errors = validate(m, dict(o, **override))[2]
+            assert errors
+            validation.append(dict(options=override, errors=errors))
+        write('validation.json', validation)
     write('checker.json',[dict(result=r,expected=checker.check(m,r,o)) for r in variants])
     write('stages.json',dict(bestPlaced=best_placed,bestMax=0))
     if name == 'teacher-day-hours':

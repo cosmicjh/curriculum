@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from ortools.sat.python import cp_model
-from tt_solver.validation import validate, DEFAULT_OPTIONS, POLICY_RULE_IDS, score_bounds
+from tt_solver.validation import validate, DEFAULT_OPTIONS, POLICY_RULE_IDS, score_bounds, result_parameters
 from tt_solver.engine import build, solve, extract, discomfort_terms
 from tt_solver.checker import check
 from tt_solver.runner import run, read_json, atomic_json
@@ -104,6 +104,29 @@ class EngineTests(unittest.TestCase):
         options = dict(case['options'], rules=dict.fromkeys(POLICY_RULE_IDS, False))
         self.assertTrue(check(case['model'], case['valid'], options)['ok'])
         self.assertEqual(check(case['model'], case['invalid'], options)['errors'], ['2+1 결합 분반 시간 중복'])
+
+    def test_non_overlap_groups(self):
+        folder = Path('modules/allocation/tests/fixtures/timetable-cpsat/non-overlap')
+        source = read_json(folder/'input.json')
+        m,o = self.normalized(source['model'], source['options'])
+        for case in read_json(folder/'validation.json'):
+            self.assertEqual(validate(m, dict(o, **case['options']))[2], case['errors'])
+        disabled = dict(o, rules={'subjectNonOverlap':False})
+        for subjects in ([], ['배당 없음']):
+            self.normalized(m, dict(disabled, nonOverlapGroups=[dict(scope='grade', subjects=subjects)]))
+        cases = read_json(folder/'checker.json')
+        self.assertTrue(check(m, cases[0]['result'], o)['ok'])
+        for case in cases[-2:]:
+            self.assertEqual(check(m, case['result'], o)['errors'], ['과목 시간 겹침'])
+            self.assertTrue(check(m, case['result'], disabled)['ok'])
+        empty = dict(nonOverlapGroups=[], rules=dict(dailyMin=False, subjectNonOverlap=True))
+        self.assertEqual(result_parameters(m, empty), {'rules':{'dailyMin':False}})
+        for settings,expected in ((o,cp_model.INFEASIBLE), (disabled,cp_model.OPTIMAL)):
+            cm,slot,_,_,y,bu,*_ = build(m, [], {}, options=settings)
+            cm.Add(slot['3','3A',0][0,4] == 1)
+            cm.Add(y[0,0] == 1)
+            cm.Add(bu[0]['units'][0]['cells'][0,4] == 1)
+            self.assertEqual(cp_model.CpSolver().Solve(cm), expected)
 
     def test_rule_parameter_fixture_checks_and_validation(self):
         folder=Path('modules/allocation/tests/fixtures/timetable-cpsat/rule-params')

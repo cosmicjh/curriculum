@@ -6,7 +6,7 @@ from .calendar import GRID, CELLS, DAYS, RT, FIRST_LAST, first_last_periods, per
 
 POLICY_RULE_IDS = (
     'leadFridayFirst', 'teacherAvailability', 'firstLastDays', 'dailyMin', 'dailyMax', 'lunchBreak', 'maxRun3',
-    'subjectOncePerDay', 'artSplit', 'careerFridayFirst', 'dependents', 'blockTimeBan',
+    'subjectOncePerDay', 'artSplit', 'careerFridayFirst', 'dependents', 'subjectNonOverlap', 'blockTimeBan',
 )
 
 DEFAULT_OPTIONS = {
@@ -80,6 +80,18 @@ def validate(model, overrides=None, limits=(1800, 600, 120)):
     deps = options.get('dependents')
     if not isinstance(deps, list) or any(not isinstance(d, dict) or not isinstance(d.get('subject'), str) or not isinstance(d.get('follows'), list) or any(not isinstance(s, str) for s in d['follows']) for d in deps):
         errors.append('dependents는 subject와 follows 배열을 가진 객체 배열이어야 합니다.')
+    groups = options.get('nonOverlapGroups', [])
+    if not isinstance(groups, list) or any(
+        not isinstance(group, dict) or group.get('scope') not in ('grade', 'school')
+        or not isinstance(group.get('subjects'), list)
+        or any(not isinstance(s, str) for s in group['subjects'])
+        or len(set(group['subjects'])) != len(group['subjects']) for group in groups
+    ):
+        errors.append('과목 시간 겹침 금지는 적용 범위(grade, school)와 중복 없는 과목명 배열을 가진 묶음 배열이어야 합니다.')
+    elif (any(len(group['subjects']) < 2 for group in groups)
+          and not (isinstance(options.get('rules'), dict) and options['rules'].get('subjectNonOverlap') is False)):
+        errors.append('과목 시간 겹침 금지 묶음마다 과목을 2개 이상 선택하세요.')
+
     def is_int(n):
         return type(n) is int or type(n) is float and n.is_integer()
 
@@ -306,6 +318,7 @@ def result_parameters(model, options):
             continue
         if canonical(key, options[key]) == canonical(key, default):
             del result[key]
-    if result.get('rules', {}).get('teacherAvailability') is True:
-        result['rules'] = {k:v for k,v in result['rules'].items() if k != 'teacherAvailability'}
+    if 'rules' in result:
+        result['rules'] = {k:v for k,v in result['rules'].items()
+                           if k not in ('teacherAvailability', 'subjectNonOverlap') or v is not True}
     return result

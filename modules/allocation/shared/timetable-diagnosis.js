@@ -70,5 +70,48 @@ export function diagnoseModel(model,options){
       if(hours>cells.length)warn('careerFridayFirst',`${grade}-${cls} ${subject}`,`주 ${hours}시간이 고정 배치 ${cells.length}칸을 초과합니다. 고정 배치 칸을 늘리거나 규칙을 끄세요.`,index);
     }
   }
+  if(rules.subjectNonOverlap!==false&&options.nonOverlapGroups?.length){
+    diagnoseNonOverlap(model,options.nonOverlapGroups,calendar.length,warn);
+  }
   return warnings;
+}
+
+function diagnoseNonOverlap(model,groups,capacity,warn){
+  const lengths=new Map(),classHours=new Map(),units=new Map();
+  for(const [moving,rows] of [[true,model.blocks],[false,model.bans]])for(const row of rows){
+    const {grade,block,blockLen,div,cls,subject,hours}=row;
+    const unit=JSON.stringify(moving?[grade,block,div]:[grade,cls]);
+    if(moving){
+      if(!lengths.has(grade))lengths.set(grade,new Map());
+      lengths.get(grade).set(block,blockLen);
+    }else{
+      // Models without class counts may have surplus hours that can remain unplaced.
+      if(!classHours.has(unit))classHours.set(unit,[...(lengths.get(grade)?.values()??[])].reduce((n,h)=>n+h,0));
+      classHours.set(unit,classHours.get(unit)+hours);
+    }
+    if(!units.has(unit))units.set(unit,{grade,block:moving?block:null,blockLen,hours:new Map()});
+    const totals=units.get(unit).hours;
+    totals.set(subject,(totals.get(subject)??0)+hours);
+  }
+  for(const [index,{scope,subjects}] of groups.entries()){
+    const selected=new Set(subjects),buckets=new Map();
+    function add(label,limit,subject,n){
+      if(!buckets.has(label))buckets.set(label,{limit,minimum:new Map()});
+      const {minimum}=buckets.get(label);
+      minimum.set(subject,Math.max(minimum.get(subject)??0,n));
+    }
+    for(const [unit,{grade,block,blockLen,hours}] of units){
+      const surplus=Math.max(0,(classHours.get(unit)??0)-capacity);
+      for(const [subject,n] of hours)if(selected.has(subject)&&n>surplus){
+        if(block)add(`${grade}학년 ${block} 블록`,blockLen,subject,n);
+        add(scope==='grade'?`${grade}학년`:'전 학년',capacity,subject,n-surplus);
+      }
+    }
+    for(const [label,{limit,minimum}] of buckets){
+      if(minimum.size<2)continue;
+      const needed=[...minimum.values()].reduce((a,b)=>a+b,0);
+      if(needed>limit)warn('subjectNonOverlap',label+' · '+[...minimum.keys()].join(', '),
+        `최소 ${needed}칸이 필요하지만 ${limit}칸만 있습니다. 묶음에서 과목을 줄이거나 묶음을 삭제하세요.`,index);
+    }
+  }
 }

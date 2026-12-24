@@ -29,6 +29,7 @@ function ruleItems(rule,model,options,splitExempt,blockBanRows){
     case 'artSplit': return identified(options.splitSubjects);
     case 'careerFridayFirst': return options.fixedPlacements.map(({grade,subject,cells},id)=>({id,label:grade+'학년 '+subject+' · '+cellsLabel(cells)}));
     case 'dependents': return options.dependents.map(({subject,follows},id)=>({id,label:subject+' ← '+follows.join(', ')}));
+    case 'subjectNonOverlap': return options.nonOverlapGroups.map(({scope,subjects},id)=>({id,label:(scope==='grade'?'같은 학년':'전 학년')+' · '+subjects.join(', ')}));
     case 'blockTimeBan': return blockBanRows.map(({block,cells},id)=>({id,label:block+' · '+cellsLabel(cells)}));
     case 'teacherAvailability': return identified(Object.keys(options.teacherAvailability).filter(t=>!options.gangsa.includes(t)||options.teacherAvailability[t].length<options.calendar.length||Object.hasOwn(options.teacherDayHours,t)));
     case 'gangsaDayCount': return identified(Object.keys(options.gangsaDayCount));
@@ -42,6 +43,7 @@ function relaxItems(rule,options,skip,blockBanRows){
     case 'artSplit': return {splitSubjects:options.splitSubjects.filter(s=>!skip.includes(s))};
     case 'careerFridayFirst': return {fixedPlacements:omitRows(options.fixedPlacements,skip)};
     case 'dependents': return {dependents:omitRows(options.dependents,skip)};
+    case 'subjectNonOverlap': return {nonOverlapGroups:omitRows(options.nonOverlapGroups,skip)};
     case 'blockTimeBan': return {blockTimeBan:mergeBlockBanRows(omitRows(blockBanRows,skip))};
     case 'teacherAvailability': return {
       teacherAvailability:{...options.teacherAvailability,...Object.fromEntries(skip.map(t=>[t,options.calendar]))},
@@ -56,7 +58,7 @@ export async function findTimetableCauses(model,options,{solve,signal,onProgress
   const blockRows=(blockBanRows??Object.entries(options.blockTimeBan).map(([block,cells])=>({block,cells}))).filter(row=>row.cells.length);
   const settings={...parameterDefaults(model,calendar),...options,calendar,
     buja:options.buja??model.buja,gangsa:options.gangsa??model.gangsa,startLimit:0};
-  const enabled=POLICY_RULES.filter(({id})=>settings.rules?.[id]!==false);
+  const enabled=POLICY_RULES.filter(({id})=>settings.rules?.[id]!==false&&(id!=='subjectNonOverlap'||settings.nonOverlapGroups.length));
   if(Object.keys(settings.gangsaDayCount).length)enabled.push(instructorDays);
   const hasAvailability=enabled.some(({id})=>id==='teacherAvailability');
   const availability=hasAvailability?settings.teacherAvailability:{};

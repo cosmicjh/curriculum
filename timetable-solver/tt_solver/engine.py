@@ -124,6 +124,27 @@ def build(m, pair_allow, gangsa_days, block_time_ban=None, dependents=None, dail
             placed=cm.NewBoolVar(f'pp{i}_{h}')
             cm.Add(sum(v.values())==placed); units.append({'cells':v,'placed':placed})
         ban_unit[i]={'units':units,'g':g,'cls':l['cls'],'sub':l['subject'],'t':l['teacher'],'art':l['subject'] in split}
+    if rules.get('subjectNonOverlap', True) and options.get('nonOverlapGroups'):
+        for bu in ban_unit.values():
+            for unit in bu['units']:
+                for (d,p),var in unit['cells'].items():
+                    subj_place[bu['g'],bu['sub'],d,p].append(var)
+        all_grades = ('1', '2', '3')
+        for i,group in enumerate(options['nonOverlapGroups']):
+            for area in (all_grades if group['scope'] == 'grade' else ['school']):
+                grades = all_grades if area == 'school' else [area]
+                for d,p in cells:
+                    sets = [[v for g in grades for v in subj_place.get((g,s,d,p), ())]
+                            for s in group['subjects']]
+                    sets = [vs for vs in sets if vs]
+                    if len(sets) < 2:
+                        continue
+                    active = []
+                    for j,vs in enumerate(sets):
+                        v = cm.NewBoolVar(f'nonOverlap_{i}_{area}_{d}_{p}_{j}')
+                        cm.AddMaxEquality(v, vs)
+                        active.append(v)
+                    cm.Add(sum(active) <= 1)
     occ=defaultdict(list)
     for k,vs in place.items(): occ[k].extend(vs)
     for i,bu in ban_unit.items():
