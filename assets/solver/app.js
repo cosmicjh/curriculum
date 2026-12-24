@@ -29,6 +29,7 @@ export function readControlOptions(root){
   const pairAllowList=all('[data-pair] select').map(el=>el.value).filter(Boolean);
   const rules=Object.fromEntries(all('[data-policy-rule]').map(el=>[el.dataset.policyRule,el.value==='true']));
   const dependents=all('[data-dependent]').map(row=>({subject:row.querySelector('select').value,follows:all('input:checked',row).map(el=>el.value)})).filter(row=>row.subject);
+  const nonOverlapGroups=all('[data-non-overlap]').map(row=>({scope:row.querySelector('select').value,subjects:all('input:checked',row).map(el=>el.value)}));
   const blockTimeBan=mergeBlockBanRows(blockBanRowsInSettings(root));
   const teacherRows=teacherRowsInSettings(root).filter(row=>row.teacher);
   const teacherAvailability=Object.fromEntries(teacherRows.map(row=>[row.teacher,row.cells]));
@@ -37,7 +38,7 @@ export function readControlOptions(root){
   const [firstMin,firstMax,lastMin,lastMax]=numbers('firstLastDays');
   return {buja,gangsa,rules,calendar:cellValues(byId('calendar')),leadExclusion:{cells:cellValues(byId('leadExclusion')),exceptSubjects:all('#exceptSubjects input:checked').map(el=>el.value)},
     firstLastDays:{first:[firstMin,firstMax],last:[lastMin,lastMax]},dailyMin:numbers('dailyMin')[0],dailyMax:numbers('dailyMax'),
-    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability,...(Object.keys(teacherDayHours).length?{teacherDayHours}:{}),weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,blockTimeBan,startLimit:formNumber(byId('startLimit'))};
+    ...(byId('splitSubjects').hasAttribute('data-inherited')?{}:{splitSubjects:all('#splitSubjects input:checked').map(el=>el.value)}),fixedPlacements,teacherAvailability,...(Object.keys(teacherDayHours).length?{teacherDayHours}:{}),weights:Object.fromEntries(weights.map(k=>[k,Number(root.querySelector('#'+k).value)])),pairAllowList,gangsaDayCount,dependents,nonOverlapGroups,blockTimeBan,startLimit:formNumber(byId('startLimit'))};
 }
 export function readRunSettings(root){
   return {options:readControlOptions(root),limits:[1,2,3].map(i=>formNumber(root.querySelector('#limit'+i))),workers:formNumber(root.querySelector('#workers'))};
@@ -50,7 +51,7 @@ let causeInput=null,findingCause=false,loggingOut=false;
 let summaryModel=null,exportIssues={errors:[],warnings:[]},issueCounts={errors:0,warnings:0};
 const drafts=new Map();
 let settingsBaseline='',settingsRevision=0,serverStatus='',settingsError='';
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=s=>String(s??'').replace(/[&<>"'\r]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','\r':'&#13;'}[c]));
 function buildSettingsPanels(){
   for(const {id,name} of RULE_CATEGORIES){
     const panel=document.createElement('details');
@@ -75,7 +76,7 @@ function buildSettingsPanels(){
 function settingsSummaries(){
   const o=readControlOptions(document),changes=resultParameters(model,o);
   $('summary-calendar').textContent=o.calendar.length+'칸';
-  for(const [id,keys] of Object.entries({roles:['leadExclusion','teacherAvailability','teacherDayHours'],work:['firstLastDays','dailyMin','dailyMax'],placement:['splitSubjects','fixedPlacements']})){
+  for(const [id,keys] of Object.entries({roles:['leadExclusion','teacherAvailability','teacherDayHours'],work:['firstLastDays','dailyMin','dailyMax'],placement:['splitSubjects','fixedPlacements','nonOverlapGroups']})){
     const controls=$('summary-'+id).closest('details').querySelectorAll('[data-policy-rule]');
     const off=[...controls].filter(el=>el.value==='false').length;
     const base=id==='roles'?['부장 '+o.buja.length+'명','강사 '+o.gangsa.length+'명']:[controls.length+'개 중 '+(controls.length-off)+'개 사용'];
@@ -121,6 +122,13 @@ function gangsaDays(o){
 }
 function pairRow(subject=''){
   return `<div class="option-row" data-pair><label>과목<select aria-label="하루 2회 허용 과목">${selectOptions(subjects(),subject,'과목 선택')}</select></label><button type="button" data-remove aria-label="하루 2회 허용 과목 삭제">삭제</button></div>`;
+}
+function nonOverlapRow({scope='grade',subjects:selected=[]}={}){
+  const allocated=new Set(subjects()),items=[...new Set([...allocated,...selected])];
+  return `<div class="dependent-row" data-non-overlap><div class="option-row">
+    <label>적용 범위<select><option value="grade">같은 학년</option><option value="school" ${scope==='school'?'selected':''}>전 학년</option></select></label>
+    <button type="button" data-remove aria-label="과목 시간 겹침 금지 묶음 삭제">삭제</button></div>
+    <fieldset class="follow-field"><legend>과목 · 2개 이상 선택</legend><div class="follow-grid">${items.map(s=>`<label class="teacher-choice"><input type="checkbox" value="${esc(s)}" ${selected.includes(s)?'checked':''}><span>${esc(s)}${allocated.has(s)?'':' (배당 없음)'}</span></label>`).join('')}</div></fieldset></div>`;
 }
 function dependentRow(dep={subject:'',follows:[]}){
   const choices=[...new Set([...subjects(),...dep.follows])];
@@ -198,6 +206,7 @@ function apply(o){
   for(const rule of POLICY_RULES)$('rule-'+rule.id).value=String(o.rules?.[rule.id]??rule.default);
   $('pairAllowList').innerHTML=(o.pairAllowList??[]).map(pairRow).join('');
   $('dependents').innerHTML=(o.dependents??[]).map(dependentRow).join('');
+  $('nonOverlapGroups').innerHTML=settings.nonOverlapGroups.map(nonOverlapRow).join('');
   $('blockTimeBan').innerHTML=Object.entries(o.blockTimeBan??{}).map(([block,cells])=>blockRow(block,cells,calendar)).join('');
   for(const k of weights){const current=o.weights?.[k]??1,choices=[[0,'없음'],[1,'약함'],[3,'보통'],[6,'강함'],[10,'매우 강함']];if(!choices.some(([v])=>v===current))choices.push([current,'불러온 값']);$(k).innerHTML=choices.map(([v,label])=>`<option value="${v}" ${v===current?'selected':''}>${label} (${v})</option>`).join('');}
   if(o.startLimit!==undefined)$('startLimit').value=o.startLimit;
@@ -507,11 +516,11 @@ $('form').addEventListener('click',event=>{
     const cells=dayCells(toggleDay),checked=!cells.every(input=>input.checked);
     for(const input of cells)input.checked=checked;
   }else if(add){
-    const target={pair:'pairAllowList',dependent:'dependents',block:'blockTimeBan',teacher:'teacherAvailability',fixed:'fixedPlacements'}[add.dataset.add];
-    $(target).insertAdjacentHTML('beforeend',({pair:pairRow,dependent:dependentRow,block:blockRow,teacher:teacherRow,fixed:fixedRow})[add.dataset.add]());
+    const target={pair:'pairAllowList',dependent:'dependents',nonOverlap:'nonOverlapGroups',block:'blockTimeBan',teacher:'teacherAvailability',fixed:'fixedPlacements'}[add.dataset.add];
+    $(target).insertAdjacentHTML('beforeend',({pair:pairRow,dependent:dependentRow,nonOverlap:nonOverlapRow,block:blockRow,teacher:teacherRow,fixed:fixedRow})[add.dataset.add]());
     $(target).lastElementChild.querySelector('select').focus();
   }else if(remove){
-    const row=remove.closest('[data-pair],[data-dependent],[data-block],[data-teacher-row],[data-fixed]'),list=row.parentElement;
+    const row=remove.closest('[data-pair],[data-dependent],[data-non-overlap],[data-block],[data-teacher-row],[data-fixed]'),list=row.parentElement;
     row.remove();list.nextElementSibling.focus();
   }else return;
   updateTeacherChoices();settingsSummaries();checkSettings();update();persist();
@@ -587,6 +596,7 @@ function renderCauses({kind,causes,unknown,timeouts}){
     artSplit:'과목·블록 배치 → 2+1 반수업 과목에서 위 과목의 선택을 해제하세요.'+(causeInput.options.rules?.subjectOncePerDay!==false
       ?' 해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요.':''),
     careerFridayFirst:'과목·블록 배치 → 고정 배치에서 위 학년·과목 줄의 칸을 늘리거나 그 줄을 삭제하세요.',
+    subjectNonOverlap:'과목·블록 배치 → 과목 시간 겹침 금지에서 묶음의 과목을 줄이거나 묶음을 삭제하세요.',
     dependents:'과목·블록 배치 → 종속 과목에서 위 과목 줄의 따르는 과목을 줄이거나 그 줄을 삭제하세요.',
     blockTimeBan:'과목·블록 배치 → 블록 금지 칸에서 위 블록 줄의 체크 칸을 줄이거나 그 줄을 삭제하세요.',
   };

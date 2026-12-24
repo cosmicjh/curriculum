@@ -28,6 +28,7 @@ export const POLICY_RULES=[
   {id:'artSplit',category:'placement',name:'2시간 연강 + 다른 날 1시간',description:'4교시와 5교시는 연강으로 묶지 않습니다.',default:true},
   {id:'careerFridayFirst',category:'placement',name:'고정 배치',description:'지정한 반수업을 선택한 칸에 배치합니다.',default:true},
   {id:'dependents',category:'placement',name:'종속 과목',description:'주과목과 따르는 과목을 같은 시간에 배치하지 않습니다.',default:true},
+  {id:'subjectNonOverlap',category:'placement',name:'과목 시간 겹침 금지',description:'묶음 안의 서로 다른 과목은 같은 요일·교시에 배치하지 않습니다.',default:true},
   {id:'blockTimeBan',category:'placement',name:'블록 금지 칸',description:'선택한 칸에 해당 블록을 배치하지 않습니다.',default:true},
 ];
 export const DAYS=['월','화','수','목','금'];
@@ -93,7 +94,7 @@ export function parameterDefaults(model,calendar=DEFAULT_CALENDAR){
     firstLastDays:FIRST_LAST,dailyMin:2,dailyMax:DAILY_MAX,
     splitSubjects:[...new Set(model.bans.filter(r=>r.art===true&&!ineligible.has(r.subject)).map(r=>r.subject))],
     fixedPlacements:career.map(subject=>({grade:'3',subject,cells:friday})),
-    teacherAvailability:{},teacherDayHours:{},
+    teacherAvailability:{},teacherDayHours:{},nonOverlapGroups:[],
   };
 }
 export function resultParameters(model,options){
@@ -109,8 +110,8 @@ export function resultParameters(model,options){
   for(const [k,value] of Object.entries(parameterDefaults(model,options.calendar))){
     if(JSON.stringify(canonical(k,options[k]))===JSON.stringify(canonical(k,value)))delete result[k];
   }
-  if(result.rules?.teacherAvailability===true){
-    result.rules={...result.rules};delete result.rules.teacherAvailability;
+  for(const id of ['teacherAvailability','subjectNonOverlap'])if(result.rules?.[id]===true){
+    result.rules={...result.rules};delete result.rules[id];
   }
   return result;
 }

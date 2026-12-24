@@ -63,6 +63,7 @@ def check(model, result, options):
     occupancy, section_cells, cls_cells = Counter(), Counter(), Counter()
     coupled_rows = {model['blocks'][i].get('rowId', f'blocks:{i}'): group
                     for group, rows in enumerate(coupled_section_groups(model['blocks'])) for i in rows}
+    non_overlap = {}
     coupled_cells = Counter()
     hours, groups, moving = Counter(), defaultdict(list), set()
     for kind, key in (('blocks','SEC_PLACE'), ('bans','BAN_PLACE'), ('bans','UNPLACED')):
@@ -81,6 +82,11 @@ def check(model, result, options):
                 rt = RT[g][p]
                 if t in available:
                     require((d,p) in available[t], '교사별 배치 가능 칸')
+                if rules.get('subjectNonOverlap', True):
+                    for i,group in enumerate(options.get('nonOverlapGroups', [])):
+                        if r['sub'] in group['subjects']:
+                            cell = (i, g if group['scope'] == 'grade' else 'school', d, p)
+                            require(non_overlap.setdefault(cell, r['sub']) == r['sub'], '과목 시간 겹침')
                 occupancy[t,d,rt] += 1
                 hours[r['rowId']] += 1
                 if kind == 'blocks':

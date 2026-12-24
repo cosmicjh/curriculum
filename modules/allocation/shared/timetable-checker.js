@@ -31,6 +31,7 @@ export function checkTimetable(model,result,options=result.options??model.option
   for(const [k,n] of lengths){const cells=slotBy.get(k)??[];require(cells.length===n&&new Set(cells.map(c=>c[0])).size===n,'블록 슬롯 수/하루 1회');}
   require([...gradeBlock.values()].every(v=>v===1),'동일 학년 블록 중복');
   const occupancy=new Map(),sections=new Map(),classes=new Map(),hours=new Map(),groups=new Map(),moving=new Set();
+  const nonOverlap=new Map();
   const coupledRows=new Map(),coupledCells=new Map();
   coupledSectionGroups(model.blocks).forEach((rows,group)=>rows.forEach(i=>coupledRows.set(model.blocks[i].rowId??`blocks:${i}`,group)));
   for(const [kind,k] of [['blocks','SEC_PLACE'],['bans','BAN_PLACE'],['bans','UNPLACED']])for(const r of result[k]??[]){
@@ -44,6 +45,12 @@ export function checkTimetable(model,result,options=result.options??model.option
       if(!valid(d,p)){errors.add('수업 시간 범위');continue;}
       if(!RT[g]?.[p])throw Error();
       if(Object.hasOwn(availability,t))require(hasCell(availability[t],d,p),'교사별 배치 가능 칸');
+      if(rules.subjectNonOverlap!==false)for(const [i,group] of (options.nonOverlapGroups??[]).entries()){
+        if(!group.subjects.includes(r.sub))continue;
+        const cell=key(i,group.scope==='grade'?g:'school',d,p);
+        require(!nonOverlap.has(cell)||nonOverlap.get(cell)===r.sub,'과목 시간 겹침');
+        nonOverlap.set(cell,r.sub);
+      }
       inc(occupancy,t,d,RT[g][p]);inc(hours,r.rowId);
       if(kind==='blocks'){
         require((slotBy.get(key(g,r.block))??[]).some(c=>key(...c)===key(d,p)),'이동수업과 블록 슬롯 불일치');

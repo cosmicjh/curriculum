@@ -123,10 +123,10 @@ try{
   assert.match(await serverStatus.innerText(),/^서버 저장 /);
   await resizeViewport(page,{width:1440,height:960});
   const panels=page.locator('#settings-panels > details'),roles=panels.locator('summary').filter({hasText:'교사 역할'});
-  assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),12);
+  assert.equal(await panels.count(),6);assert.equal(await panels.locator('select[data-policy-rule]').count(),13);
   assert.equal(await page.locator('#settings-panels > details[open]').count(),0);
   assert.deepEqual(await panels.locator('.settings-summary').allTextContents().then(s=>s.slice(0,5)),
-    ['31칸','6개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','5개 중 5개 사용']);
+    ['31칸','6개 항상 적용','부장 0명 · 강사 1명','5개 중 5개 사용','6개 중 6개 사용']);
   const required=panels.locator('summary').filter({hasText:'필수 규칙'});
   await required.click();
   assert(await panels.getByText('2+1 결합 분반 시간 분리',{exact:true}).isVisible());
@@ -176,10 +176,12 @@ try{
   await split.uncheck();
   const chosenCells=await calendar.locator('input:checked').evaluateAll(inputs=>inputs.map(el=>el.value.split(',').map(Number)));
   await page.locator('#settings').setInputFiles({name:'settings.json',mimeType:'application/json',
-    buffer:Buffer.from(JSON.stringify({_type:'고교학점제_설정',_version:1,timetable:{dailyMin:1,teacherAvailability:{가상강사:chosenCells},fixedPlacements:[{grade:'3',subject:'가상과목',cells:chosenCells}]}}))});
+    buffer:Buffer.from(JSON.stringify({_type:'고교학점제_설정',_version:1,timetable:{dailyMin:1,nonOverlapGroups:[{scope:'grade',subjects:['가상과목','이전 과목']}],teacherAvailability:{가상강사:chosenCells},fixedPlacements:[{grade:'3',subject:'가상과목',cells:chosenCells}]}}))});
   await page.waitForFunction(()=>document.getElementById('message').textContent==='설정을 불러왔습니다.');
   assert.equal(await page.getByLabel('하루 최소',{exact:true}).inputValue(),'1');
   assert.match(await page.locator('#summary-work').innerText(),/세부값 변경/);
+  assert(await page.locator('[data-non-overlap]').getByLabel('이전 과목 (배당 없음)').isChecked());
+  await page.getByRole('button',{name:'과목 시간 겹침 금지 묶음 삭제'}).click();
   const teacherRows=page.locator('[data-teacher-row]'),fixedRows=page.locator('[data-fixed]');
   const teacherDays=teacherRows.first(),wednesday=teacherDays.locator('button[data-toggle-day="2"]');
   assert.match(await page.locator('#rule-help-teacherAvailability').innerText(),/강사가 아닌 교사는 체크한 요일마다 1시간 이상 배치됩니다/);
@@ -404,17 +406,42 @@ try{
   for(const hours of [1,2,3])await page.locator('#gangsa').getByLabel('가상강사'+hours,{exact:true}).check();
   const recoveredHours=[6,6,3,6,7];
   for(const day of [0,1,3])await dayHours.nth(day).selectOption(String(recoveredHours[day]));
+  const placementSummary=page.locator('#summary-placement'),groups=page.locator('[data-non-overlap]');
+  if(!await placementSummary.evaluate(el=>el.closest('details').open))await placementSummary.click();
+  const addGroup=page.getByRole('button',{name:'+ 묶음 추가'});
+  await addGroup.press('Enter');
+  const scope=groups.first().getByLabel('적용 범위');
+  assert.equal(await scope.inputValue(),'grade');
+  await scope.selectOption('school');
+  await groups.first().getByLabel('가상이동과목1',{exact:true}).check();
+  await addGroup.click();
+  await page.reload();
+  await groups.nth(1).waitFor({state:'attached'});
+  if(!await placementSummary.evaluate(el=>el.closest('details').open))await placementSummary.click();
+  assert(await page.locator('#run').isDisabled());
+  assert.equal(await groups.first().locator('input:checked').count(),1);
+  assert.equal(await groups.last().locator('input:checked').count(),0);
+  await groups.last().getByRole('button',{name:'과목 시간 겹침 금지 묶음 삭제'}).click();
+  await groups.first().getByLabel('가상이동과목2',{exact:true}).check();
+  assert(await page.evaluate(()=>innerWidth===390&&document.documentElement.scrollWidth<=innerWidth));
+  await saveSettings.click();await page.locator('#save-settings:enabled').waitFor();
+  const nonOverlapGroups=[{scope:'school',subjects:['가상이동과목1','가상이동과목2']}];
+  assert.deepEqual((await readSettings()).settings.options.nonOverlapGroups,nonOverlapGroups);
+  await page.evaluate(()=>sessionStorage.removeItem('timetable.solver.settings:2027-1'));
+  await reopen();
+  assert.equal(await scope.inputValue(),'school');
+  assert.equal(await groups.locator('input:checked').count(),2);
   await page.locator('#run').click();
   await page.waitForFunction(()=>!document.getElementById('result-section').hidden
     &&document.getElementById('result-status').textContent.includes('검증 통과'),{},{timeout:60000});
   const recoveredDownload=page.waitForEvent('download');await page.locator('#json').click();
   const recovered=JSON.parse(await readFile(await (await recoveredDownload).path(),'utf8'));
   assert.equal(recovered.status,'SUCCESS');
+  assert.deepEqual(recovered.options.nonOverlapGroups,nonOverlapGroups);
   assert.deepEqual(recoveredHours.map((_,d)=>recovered.BAN_PLACE.filter(row=>row.d===d).length),recoveredHours);
   assert.deepEqual(recovered.blockSlots.map(row=>row.d).sort(),[0,1,3]);
   assert.equal(await coupledCount.innerText(),'1개');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  const placementSummary=page.locator('#summary-placement');
   if(!await placementSummary.evaluate(el=>el.closest('details').open))await placementSummary.click();
   for(const enabled of [true,false]){
     await page.locator('#rule-subjectOncePerDay').selectOption(String(enabled));
@@ -433,12 +460,14 @@ try{
         document.getElementById('cause-find').click();
         active.onmessage({data:{type:'cause-result',result:{kind:'single',unknown:0,timeouts:0,
           causes:[
+            {rule:'subjectNonOverlap',name:'과목 시간 겹침 금지',groups:[['전 학년 · 가상이동과목1, 가상이동과목2']],complete:true},
             {rule:'artSplit',name:'2시간 연강 + 다른 날 1시간',groups:[['가상과목']],complete:true},
             {rule:'teacherAvailability',name:'교사별 배치 가능 칸',groups:[['가상강사']],complete:true},
           ]}}});
       }finally{window.Worker=NativeWorker;}
     });
     const advice=await causeResults.innerText();
+    assert.match(advice,/과목·블록 배치 → 과목 시간 겹침 금지.*과목을 줄이거나 묶음을 삭제/);
     assert.match(advice,/과목·블록 배치 → 2\+1 반수업 과목에서 위 과목의 선택을 해제하세요\./);
     const followUp=/해제 후 하루 1회 제한에 걸리면 과목·블록 배치 → 하루 2회 허용 과목에 해당 과목을 추가하거나 수업 칸 패널에서 수업 칸을 늘리세요\./;
     assert.equal(followUp.test(advice),enabled);

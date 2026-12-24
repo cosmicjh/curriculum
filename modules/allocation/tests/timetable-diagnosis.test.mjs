@@ -111,6 +111,30 @@ test('fixed placements count a class subject across teachers and exclude moving 
   expectWarning(diagnose([ban(2,{...grade,subject:'진로'})],{rules:{careerFridayFirst:true}}),'3-1 진로',/고정 배치 1칸/);
 });
 
+test('non-overlap counts the largest division total per subject in each block',()=>{
+  const first={...block(1),blockLen:2},second={...first,div:'3A2',subject:'실습',teacher:other};
+  const opts={nonOverlapGroups:[{scope:'grade',subjects:['가상선택','실습']}]};
+  const rows=[first,second,{...first,div:'3A3'}];
+  assert.deepEqual(diagnose([],opts,{blocks:rows}),[]);
+  const blocks=[first,second,{...first}];
+  const warnings=diagnose([],opts,{blocks});
+  expectWarning(warnings,'3학년 3A 블록 · 가상선택, 실습',/최소 3칸.*2칸/);
+  assert.equal(warnings[0].rule,'subjectNonOverlap');
+  assert.deepEqual(diagnose([],{...opts,rules:{subjectNonOverlap:false}},{blocks}),[]);
+});
+
+test('non-overlap calendar bound respects parallel classes and grade scope',()=>{
+  const group={scope:'school',subjects:['가상선택','가상과목']};
+  const opts={calendar:twoDays,nonOverlapGroups:[{...group,scope:'grade'},group]};
+  const rows=[ban(2),ban(2,{teacher:other}),ban(4,{cls:'2'})];
+  assert.deepEqual(diagnose(rows,opts,{blocks:[block(2)]}),[]);
+  const surplus=[ban(4),ban(3,{subject:'추가',teacher:other})];
+  assert.deepEqual(diagnose(surplus,opts,{blocks:[block(3)]}),[]);
+  const warnings=diagnose(rows,opts,{blocks:[block(3)]});
+  expectWarning(warnings,'전 학년 · 가상선택, 가상과목',/최소 7칸.*6칸/);
+  assert.equal(warnings[0].item,1);
+});
+
 const root=new URL('./fixtures/timetable-cpsat/',import.meta.url);
 const readJson=async(dir,name)=>JSON.parse(await readFile(new URL(`${name}.json`,dir),'utf8'));
 for(const entry of await readdir(root,{withFileTypes:true})){
