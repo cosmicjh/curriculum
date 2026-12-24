@@ -98,12 +98,29 @@ export function mountAllocation(root,initial,{admin,request,onRoster,onSaved,pri
    board.grades.forEach(g=>{removed.forEach(r=>g.blocks.forEach(b=>delete b.cells[r.id]));g.homerooms=homerooms[g.grade];});board.rooms=rooms;
   });
  }
- async function refresh(){if(dirty&&!confirm('저장하지 않은 배치표 변경을 버리고 새로고침할까요?'))return;const next=await request('allocation');data=next;board=structuredClone(next.board||blank());sections=next.sections;dirty=false;render();}
+ async function withBoardLock(work){
+  // A showModal() editor stays interactive even when its parent is inert.
+  if(root.inert||dialog)return;
+  const action=root.querySelector('[data-alloc=refresh]:focus,[data-alloc=import]:focus')?.dataset.alloc;
+  root.inert=true;root.setAttribute('aria-busy','true');
+  try{await work();}
+  finally{
+   root.inert=false;root.setAttribute('aria-busy','false');
+   if(action&&document.activeElement?.contains(root))root.querySelector('[data-alloc="'+action+'"]')?.focus({preventScroll:true});
+  }
+ }
+ function refresh(){
+  return withBoardLock(async()=>{
+   if(dirty&&!confirm('저장하지 않은 배치표 변경을 버리고 새로고침할까요?'))return;
+   const next=await request('allocation');
+   data=next;board=structuredClone(next.board||blank());sections=next.sections;dirty=false;render();
+  });
+ }
  function focusRoster(sectionId){
   const button=root.querySelector('[data-alloc="roster"][data-section="'+CSS.escape(sectionId)+'"]');
   (button||root.querySelector('.allocation-scroll'))?.focus();
  }
- root.addEventListener('click',e=>{const el=e.target.closest('[data-alloc]');if(!el||el.disabled)return;const action=el.dataset.alloc;
+ root.addEventListener('click',e=>{const el=e.target.closest('[data-alloc]');if(root.inert||!el||el.disabled)return;const action=el.dataset.alloc;
   (async()=>{
    if(el.dataset.grade)grade=el.dataset.grade;
    if(action==='cell'&&admin)editCell(el.dataset.code,el.dataset.room);
@@ -113,10 +130,14 @@ export function mountAllocation(root,initial,{admin,request,onRoster,onSaved,pri
    if(action==='refresh')await refresh();
    if(action==='print')await print(printTable(),'allocation',paper);
    if(action==='import'&&admin)root.querySelector('#allocation-file').click();
-   if(action==='save'&&admin){el.disabled=true;root.inert=true;root.setAttribute('aria-busy','true');try{const reply=await request('saveAllocation',{board:structuredClone(board),expectedTerm:data.meta.term,expectedRevision:data.meta.revision,patch:true,compact:true});dirty=false;onSaved(reply);data={...reply.allocation,meta:reply.meta};board=structuredClone(data.board);sections=data.sections;render();if(reply.result.warnings.length)onError(Error(reply.result.warnings.join('\n')));}finally{root.inert=false;root.setAttribute('aria-busy','false');if(el.isConnected)el.disabled=false;}}
+   if(action==='save'&&admin)await withBoardLock(async()=>{
+    el.disabled=true;
+    try{const reply=await request('saveAllocation',{board:structuredClone(board),expectedTerm:data.meta.term,expectedRevision:data.meta.revision,patch:true,compact:true});dirty=false;onSaved(reply);data={...reply.allocation,meta:reply.meta};board=structuredClone(data.board);sections=data.sections;render();if(reply.result.warnings.length)onError(Error(reply.result.warnings.join('\n')));}
+    finally{if(el.isConnected)el.disabled=false;}
+   });
   })().catch(onError);
  });
- root.addEventListener('change',e=>{const el=e.target;if(el.id==='allocation-paper')paper=el.value;if(el.id==='allocation-file'&&el.files[0]){(async()=>{await loadXlsx();await import('./allocation-import.js?v='+(window.TIMETABLE_CONFIG?.assetVersion||'1'));const next=await TTAllocationImport.file(el.files[0]);if((dirty||data.board)&&!confirm('불러온 파일로 현재 배치표 초안을 바꿀까요? 저장 전까지 기존 자료는 유지됩니다.'))return;board=next;grade=next.grades[0].grade;query='';changed();})().catch(onError);}
+ root.addEventListener('change',e=>{const el=e.target;if(el.id==='allocation-paper')paper=el.value;if(el.id==='allocation-file'&&el.files[0]){withBoardLock(async()=>{await loadXlsx();await import('./allocation-import.js?v='+(window.TIMETABLE_CONFIG?.assetVersion||'1'));const next=await TTAllocationImport.file(el.files[0]);if((dirty||data.board)&&!confirm('불러온 파일로 현재 배치표 초안을 바꿀까요? 저장 전까지 기존 자료는 유지됩니다.'))return;board=next;grade=next.grades[0].grade;query='';changed();}).catch(onError);}
   if(el.id==='allocation-exclude-consigned'){
    excludeConsigned=el.checked;
    try{localStorage.setItem(consignedPreference,String(excludeConsigned));}catch{}
