@@ -103,9 +103,47 @@ try{
   assert(await editor.isVisible());
   await editor.getByRole('button',{name:'닫기'}).click();
  });
+ await step('refresh blocks edits until the response and preserves a draft on failure',async()=>{
+  const endpoint='**/api/allocation',gate=Promise.withResolvers();
+  const refresh=page.locator('[data-alloc=refresh]'),rooms=page.locator('[data-alloc=rooms]');
+  const unlocked=page.locator('.allocation-view[aria-busy=false]:not([inert])');
+  await page.route(endpoint,async route=>{
+   const response=await route.fetch();
+   await gate.promise;
+   await route.fulfill({response});
+  },{times:1});
+  try{
+   const requested=page.waitForRequest(endpoint);
+   await refresh.press('Enter');
+   await requested;
+   assert(await page.locator('.allocation-view[inert][aria-busy=true]').isVisible());
+   const box=await rooms.boundingBox();
+   await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+   assert.equal(await page.locator('.allocation-dialog').count(),0);
+  }finally{gate.resolve();}
+  await unlocked.waitFor();
+  await page.locator('[data-alloc=refresh]:focus').waitFor();
+  await rooms.click();
+  await page.locator('#room-teacher-3-20').fill('새로고침확인담임');
+  await page.locator('.allocation-dialog button[type=submit]').click();
+  await page.route(endpoint,route=>route.fulfill({status:400,json:{ok:false,error:'가상 새로고침 실패'}}),{times:1});
+  page.once('dialog',dialog=>dialog.accept());
+  await refresh.press('Enter');
+  await page.getByText('가상 새로고침 실패',{exact:true}).waitFor();
+  await unlocked.waitFor();
+  await page.locator('[data-alloc=refresh]:focus').waitFor();
+  await page.getByText('저장하지 않은 변경',{exact:true}).waitFor();
+  await page.locator('[data-alloc=save]').click();
+  await page.getByText('저장됨',{exact:true}).waitFor();
+  const saved=(await h.api('allocation',{},admin.cookie)).data.board;
+  assert.equal(saved.grades.find(g=>g.grade==='3').homerooms.r1,'새로고침확인담임');
+ });
  await step('compact save preserves a student changed by another administrator and refreshes the list',async()=>{
   const old=(await h.api('adminStudent',{id:'student-one'},admin.cookie)).data.student;assert((await h.mutation('saveStudent',{student:{...old,note:'다른 관리자 수정 보존'}},admin.cookie)).ok);
-  await page.locator('[data-alloc=refresh]').click();await page.getByText('저장됨',{exact:true}).waitFor();await page.locator('[data-alloc=rooms]').click();await page.locator('#room-teacher-3-20').fill('새 담임');await page.locator('.allocation-dialog button[type=submit]').click();await page.locator('[data-alloc=save]').click();await page.getByText('저장됨',{exact:true}).waitFor();
+  const previous=await page.locator('.allocation-table').elementHandle();
+  await page.locator('[data-alloc=refresh]').click();
+  await page.waitForFunction(table=>!table.isConnected,previous);
+  await page.getByText('저장됨',{exact:true}).waitFor();await page.locator('[data-alloc=rooms]').click();await page.locator('#room-teacher-3-20').fill('새 담임');await page.locator('.allocation-dialog button[type=submit]').click();await page.locator('[data-alloc=save]').click();await page.getByText('저장됨',{exact:true}).waitFor();
   await clickMenu(page,page.locator('[data-tab=students]'));await idle();assert.match(await page.locator('#student-table').textContent(),/다른 관리자 수정 보존/);await clickMenu(page,page.locator('[data-tab=allocation]'));await idle();
  });
  await step('same-origin logout handles the unsaved school draft before teacher login',async()=>{
@@ -367,7 +405,7 @@ try{
    await dialog.getByText('A1 · 1명',{exact:true}).waitFor();
    assert.equal(await count.textContent(),'1명');
    await dialog.getByRole('button',{name:'닫기'}).click();
-   assert.equal(await button.evaluate(el=>el===document.activeElement),true);
+   await button.and(page.locator(':focus')).waitFor();
    await changeNote('위탁');
    await button.press('Enter');
    await dialog.getByText('A1 · 1명',{exact:true}).waitFor();
